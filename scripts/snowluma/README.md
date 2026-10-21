@@ -83,3 +83,9 @@ The server's backups and deployment summary are in
 Keep `original-inspect.json`, `volumes.tar`, and the rollback container private.
 Future maintenance should keep this patched image (or a confirmed newer fixed
 upstream image), rather than recreating the service from an older cached tag.
+
+To change the existing VNC password without restarting QQ, run
+`python3 set-vnc-password.py` on the server. The helper prompts without echo,
+stores the credential privately in the existing data volume, and updates the
+current VNC password file. The patch image's startup script reads this private
+file on future restarts. Never put the credential in Git or command arguments.
