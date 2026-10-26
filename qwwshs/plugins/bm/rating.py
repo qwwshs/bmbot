@@ -4,7 +4,7 @@
 
 - ChartPotential 为分段线性函数（满分 +3.25，其余按分数区间插值）
 - B30 = 全部谱面 ChartPotential 降序前 30 张的平均值（不足 30 张仍除以 30）
-- N10 = 固定 22 首曲池内前 10 张加权平均（前 5 张权重 0.6，后 5 张权重 0.4，除以 5）
+- N10 = 固定曲池内前 10 张加权平均（前 5 张权重 0.6，后 5 张权重 0.4，除以 5）
 - 最终 Rating = 0.8 x B30 + 0.2 x N10
 - GOAL 推分目标：二分查找推 ``GOAL_INCREASE`` Rating 所需的最低分数
 """
@@ -18,6 +18,8 @@ import re
 from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import Iterator
+
+from .constants import is_removed_song
 
 try:
     import opencc
@@ -298,7 +300,7 @@ ALL_DIFFS = ("RL", "IL", "TT", "RU", "DM", "FL")
 GRADES = ("S", "AAA+", "AAA", "AA", "A", "B", "F")
 
 # N10 固定曲池：``chart/Info`` 中 Song 的 ``Tag`` 含 ``N10_S1`` 的曲目，
-# 曲名用内部名（3.3.5 共 28 首，每次游戏更新按同样规则重新对照）。
+# 曲名用内部名（2026-10-26 APK 共 36 首，每次游戏更新重新对照）。
 # Rainy Waltz / Nini / Melusia 的 RUIN 不计入，
 # 通过归一化时剥离 ``（RU）`` 后缀实现
 N10_SONG_LIST = [
@@ -331,6 +333,15 @@ N10_SONG_LIST = [
     "Qamar",
     "fuzzy-navel",
     "FRENZYaSHINY",
+    # 2026-10-26 APK 的 N10_S1 标签（共 36 首，Milthm 已下架）。
+    "1NF3S0N",
+    "Fly of Beelzebub",
+    "RS_NBWEDoE",
+    "Decaying Nemophila",
+    "Scenery of That Day Dream",
+    "S0ar too Maximiz",
+    "Asahi",
+    "The day star born",
 ]
 
 
@@ -600,6 +611,8 @@ def parse_scores(
     }
     norm_index = archive_name_index(constants)
     for name, diff, score in iter_archive_scores(data):
+        if is_removed_song(name):
+            continue
         grade = get_grade(score)
         if diff in ALL_DIFFS:
             grade_counts[diff][grade] += 1

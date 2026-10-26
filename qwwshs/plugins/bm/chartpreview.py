@@ -22,7 +22,7 @@ from typing import Callable
 
 from PIL import Image, ImageDraw
 
-from .constants import get_song_constants
+from .constants import get_song_constants, is_removed_song
 from .render import _font
 from .song import search_songs
 
@@ -1064,6 +1064,8 @@ def find_chart(name: str, diff: str | None = None) -> tuple[Path, str] | None:
 
     ``diff`` 缺省时选已收录难度中定数最高的（无定数信息则按文件顺序）。
     """
+    if is_removed_song(name):
+        return None
     constants = get_song_constants()
     names = search_songs(constants, name) or [name]
     for canonical in names:

@@ -34,6 +34,19 @@ _CACHE_PATH = DATA_DIR / "constants.json"
 _ALL_DIFFS = ("RL", "IL", "TT", "RU", "DM", "FL")
 _EXTRA_TYPE_MAP = {"RUIN": "RU", "VOID": "RU", "DREAMY": "DM", "FOOL": "FL"}
 
+# 2026-10-26 APK 已移除的 Milthm 联动曲目。保留主表历史行，运行时排除。
+# 同时列出内部名和显示名，避免旧存档、别名或补充表重新引入下架歌曲。
+REMOVED_SONG_NAMES = frozenset({
+    "Equinox", "Σquinoχ", "Recall Memories", "Tales of Misery",
+    "Myth Compiler", "Fragment of Memories", "Contrasty Angeles",
+})
+_REMOVED_NAMES_CASEFOLD = frozenset(name.casefold() for name in REMOVED_SONG_NAMES)
+
+
+def is_removed_song(name: str) -> bool:
+    """识别明确确认下架的曲目，不按 Info 缺失自动删歌。"""
+    return name.strip().casefold() in _REMOVED_NAMES_CASEFOLD
+
 
 class ConstantsError(Exception):
     """定数表解析失败。"""
@@ -366,6 +379,11 @@ def get_song_constants() -> dict[str, dict]:
     if "songs" not in _cache:
         songs = load_constants()
         added = _merge_extra_constants(songs)
+        songs = {
+            title: entry for title, entry in songs.items()
+            if not any(is_removed_song(str(name)) for name in
+                       (title, entry.get("originalName", ""), *entry.get("aliases", [])))
+        }
         if added:
             logger.info("已合并 %d 首自动同步的新曲目到定数表", added)
         _cache["songs"] = songs

@@ -69,6 +69,18 @@ AssetStudio.CLI.exe "E:\nb\test\Berry Melody.apk" "E:\nb\test\apk_x\ass" --game 
 
 ## 3. 谱面更新流程
 
+**删歌更新**：对比完整的新旧曲包 Info，确认 APK 中也无对应谱面后，将下架曲目
+的内部名及显示名加入 `constants.py` 的 `REMOVED_SONG_NAMES`。主表保留历史数据，
+运行时在合并补充表后过滤下架条目；旧存档中的对应成绩不再计入 Rating、等级统计或
+缺定数提示，谱面预览也拒绝这些曲名。不要仅凭一次不完整导出自动删歌。
+将旧谱面和曲绘移动到仓库外的日期归档目录，本地和服务器都要处理，勿删除用户存档。
+每次重新扫描 `N10_S1` 标签并更新 `rating.py` 的曲池，然后重建全量表缓存。
+`sync-constants.py` 即使没有新增，也会把补充表重写为空，避免旧条目残留。
+
+2026-10-26 下架 Milthm 六首：Equinox（Σquinoχ）、Recall Memories、Tales of Misery、
+Myth Compiler、Fragment of Memories、Contrasty Angeles，共 21 张谱面。
+服务器素材归档放在 `/home/admin/nbbot/asset-archive/2026-10-26/`。
+
 1. **本地**：把新谱面复制到 `qwwshs\plugins\bm\chart\`（文件名格式 `曲名 难度`，
    `.txt` 后缀可有可无），**`Info` 文件必须一并复制**（定数/谱师/曲师来源）。
    - 谱面目录与 `Info` 均已 gitignore，不会进仓库。

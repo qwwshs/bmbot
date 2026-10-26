@@ -490,13 +490,10 @@ def main() -> int:
         return 1
     print(f"Info: {len(songs)} 首曲目, {len(charts)} 张谱面对照")
     updates, added, filled = build_updates(songs, charts)
+    # 每次都重建补充表。没有差异时也必须清空旧条目，避免旧曲重新出现。
+    EXTRA_PATH.parent.mkdir(parents=True, exist_ok=True)
+    EXTRA_PATH.write_text(json.dumps(updates, ensure_ascii=False, indent=2), encoding="utf-8")
     if updates:
-        # 补充表幂等重建：只保留本次与主表对比的结果（内部名），
-        # 避免旧版本（显示名）条目录入
-        EXTRA_PATH.parent.mkdir(parents=True, exist_ok=True)
-        EXTRA_PATH.write_text(
-            json.dumps(updates, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
         print(f"✚ 新增 {len(added)} 首曲目")
         for line in added:
             print(f"  - {line}")
