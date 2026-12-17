@@ -175,6 +175,7 @@ class Note:
     kind: str
     points: list[tuple[float, float, float]] = field(default_factory=list)
     flick: bool = False
+    through: bool = False  # Drag 的 $ Block = False
 
 
 @dataclass(slots=True)
@@ -247,6 +248,7 @@ def parse_chart(path: Path) -> ChartData:
             note.kind,
             [(_beat_to_time(t, changes, default_bpm), x, y) for t, x, y in note.points],
             note.flick,
+            note.through,
         )
         for note in raw_notes
     ]
@@ -397,10 +399,12 @@ def _parse_notes(lines: list[str]) -> list[Note]:
         if not stmt:
             continue
         # 提取 Drag 附带的 :{ ... } 属性块（跨行），块内 $ Flick = True 标记 Flick
-        flick = False
+        flick = through = False
         block_start = re.search(r":\s*\{", stmt)
         if block_start:
-            flick = "Flick = True" in stmt[block_start.end() :]
+            props = stmt[block_start.end() :]
+            flick = "Flick = True" in props
+            through = bool(re.search(r"\$\s*Block\s*=\s*False\b", props, re.IGNORECASE))
             stmt = stmt[: block_start.start()].strip()
         match = re.match(r"(\w+):\s*(.*)", stmt)
         if not match:
@@ -420,7 +424,10 @@ def _parse_notes(lines: list[str]) -> list[Note]:
             if points:
                 notes.append(Note("Hold", points))
         elif len(values) >= _NOTE_SEGMENT:
-            notes.append(Note(kind, [(values[0], values[1], values[2])], flick))
+            point = (values[0], values[1], values[2])
+            notes.append(
+                Note(kind, [point], flick=flick, through=kind == "Drag" and through)
+            )
     return notes
 
 
@@ -1366,6 +1373,44 @@ def _draw_tap_drag(
                 drawn = _draw_note_image(image, note.kind, point, columns, skin)
             if not drawn:
                 _draw_note_bar(draw, point, NOTE_COLORS[note.kind], columns)
+            if note.through:
+                _draw_through_stripes(image, point, columns, drawn=drawn)
+
+
+@lru_cache(maxsize=256)
+def _through_stripes(width: int, height: int) -> Image.Image:
+    """按音符高度固定斜纹间距，宽度变化时只增加条数。"""
+    scale = 4
+    w, h = width * scale, height * scale
+    layer = Image.new("RGBA", (w, h))
+    draw = ImageDraw.Draw(layer)
+    step = round(h * 1.2)
+    shift = round(h * 0.58)
+    for x in range(-step, w, step):
+        end = x + step // 2
+        draw.polygon(
+            [(x, 0), (end, 0), (end + shift, h), (x + shift, h)],
+            fill=(255, 255, 245, 115),
+        )
+    return layer.resize((width, height), Image.Resampling.LANCZOS)
+
+
+def _draw_through_stripes(
+    image: Image.Image, point: tuple[float, float, float], columns: int, *, drawn: bool
+) -> None:
+    t, x, width = point
+    col = _note_col(t, columns)
+    px, py = round(_note_x(x, col)), round(_note_y(t, col))
+    w = (
+        round(_note_pixel_width(width))
+        if drawn
+        else round(width * (_COLUMN_WIDTH - 2 * _LANE_PAD) / 2)
+    )
+    h = _NOTE_FIXED_HEIGHT if drawn else _NOTE_THICKNESS
+    inset = 1
+    if w > 2 * inset:
+        stripes = _through_stripes(w - 2 * inset, h - 2 * inset)
+        image.paste(stripes, (px - w // 2 + inset, py - h // 2 + inset), stripes)
 
 
 def _note_pixel_width(width: float) -> float:
