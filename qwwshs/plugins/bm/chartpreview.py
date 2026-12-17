@@ -175,7 +175,7 @@ class Note:
     kind: str
     points: list[tuple[float, float, float]] = field(default_factory=list)
     flick: bool = False
-    through: bool = False  # Drag 的 $ Block = False
+    through: bool = False  # Drag 的 $ Block = True
 
 
 @dataclass(slots=True)
@@ -404,7 +404,7 @@ def _parse_notes(lines: list[str]) -> list[Note]:
         if block_start:
             props = stmt[block_start.end() :]
             flick = "Flick = True" in props
-            through = bool(re.search(r"\$\s*Block\s*=\s*False\b", props, re.IGNORECASE))
+            through = bool(re.search(r"\$\s*Block\s*=\s*True\b", props, re.IGNORECASE))
             stmt = stmt[: block_start.start()].strip()
         match = re.match(r"(\w+):\s*(.*)", stmt)
         if not match:
