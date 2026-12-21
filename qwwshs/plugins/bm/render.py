@@ -967,6 +967,40 @@ def render_score_grid(charts: list[Chart]) -> bytes:
 _JPEG_SWITCH_BYTES = 10 * 1024 * 1024
 
 
+def chart_table_pages(img_bytes: bytes, charts: list[tuple[float, str, str]]) -> list[bytes]:
+    """按定数组间隙切分长图，避免 QQ 上传超长图片失败。"""
+    from collections import Counter
+
+    counts = Counter(level for level, _, _ in charts)
+    stride = _CHART_CARD + _CHART_GAP
+    y = _CHART_PAD - _CHART_GAP // 2
+    cuts = [0]
+    for level in sorted(counts, reverse=True):
+        rows = (counts[level] + _CHART_PER_ROW - 1) // _CHART_PER_ROW
+        if y + rows * stride - cuts[-1] > 8000 and y > _CHART_PAD:
+            cuts.append(y)
+        y += rows * stride
+    with Image.open(io.BytesIO(img_bytes)) as im:
+        if len(cuts) == 1 and len(img_bytes) < 4 * 1024 * 1024:
+            return [img_bytes]
+        if im.height != y + _CHART_PAD - _CHART_GAP // 2:
+            raise ValueError("定数表缓存与当前谱面不匹配，请重新生成缓存")
+        pages = []
+        for top, bottom in zip(cuts, cuts[1:] + [im.height]):
+            buf = io.BytesIO()
+            im.crop((0, top, im.width, bottom)).convert("RGB").save(buf, "JPEG", quality=88)
+            pages.append(buf.getvalue())
+        return pages
+
+
+def compact_chart_page(page: bytes) -> bytes:
+    """上传失败时只重新编码当前页。"""
+    with Image.open(io.BytesIO(page)) as im:
+        buf = io.BytesIO()
+        im.convert("RGB").save(buf, "JPEG", quality=72, optimize=True)
+        return buf.getvalue()
+
+
 def shrink_for_send(img_bytes: bytes) -> bytes:
     """图片过大时转 JPEG（quality=88，同缩略图惯例），否则原样返回。"""
     if len(img_bytes) <= _JPEG_SWITCH_BYTES:

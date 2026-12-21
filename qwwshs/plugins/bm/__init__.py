@@ -82,6 +82,8 @@ from .render import (
     render_help_image,
     render_list_image,
     render_score_grid,
+    chart_table_pages,
+    compact_chart_page,
     shrink_for_send,
 )
 from .song import (
@@ -1835,6 +1837,22 @@ async def _handle_chart_score(
     )
 
 
+async def _send_chart_table(img_bytes: bytes, charts: list[tuple[float, str, str]]) -> None:
+    from nonebot.adapters.onebot.v11.exception import ActionFailed
+
+    pages = await asyncio.to_thread(chart_table_pages, img_bytes, charts)
+    for index, page in enumerate(pages, 1):
+        label = f"定数表 {index}/{len(pages)}\n" if len(pages) > 1 else ""
+        try:
+            await bm_chart.send(MessageSegment.text(label) + MessageSegment.image(page))
+        except ActionFailed as exc:
+            if "error_code=921" not in str(exc):
+                raise
+            smaller = await asyncio.to_thread(compact_chart_page, page)
+            await bm_chart.send(MessageSegment.text(label) + MessageSegment.image(smaller))
+    await bm_chart.finish()
+
+
 @bm_chart.handle()
 async def handle_chart(event: MessageEvent, arg: Message = CommandArg()) -> None:
     """按定数区间/难度生成定数表图（/bmchartlist）。"""
@@ -1881,23 +1899,17 @@ async def _handle_chart_impl(event: MessageEvent, arg: Message) -> None:
     if lower is None and upper is None and not diffs:
         # 全量定数表（/bmchartlist all）：渲染慢，优先发磁盘缓存图
         if _ALL_CHARTS_CACHE.exists():
-            await bm_chart.finish(
-                MessageSegment.image(
-                    await asyncio.to_thread(_ALL_CHARTS_CACHE.read_bytes)
-                )
-            )
+            cached = await asyncio.to_thread(_ALL_CHARTS_CACHE.read_bytes)
+            return await _send_chart_table(cached, charts)
         await bm_chart.send("⏳ 首次生成全量定数表，约需一分钟，请稍候…")
         img_bytes = await asyncio.to_thread(render_chart_table, charts)
         img_bytes = await asyncio.to_thread(shrink_for_send, img_bytes)
         await asyncio.to_thread(_ALL_CHARTS_CACHE.write_bytes, img_bytes)
-        await bm_chart.finish(MessageSegment.image(img_bytes))
+        return await _send_chart_table(img_bytes, charts)
     if len(charts) >= _CHART_SLOW_THRESHOLD:
-        # 全量定数表渲染耗时较长（可达数十秒），先发提示
         await bm_chart.send("⏳ 生成中，请稍候…")
     img_bytes = await asyncio.to_thread(render_chart_table, charts)
-    await bm_chart.finish(
-        MessageSegment.image(await asyncio.to_thread(shrink_for_send, img_bytes))
-    )
+    await _send_chart_table(img_bytes, charts)
 
 
 @bm_chart_preview.handle()
