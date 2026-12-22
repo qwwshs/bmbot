@@ -512,33 +512,33 @@ async def _process_file(bot: Bot, qq: str, data: dict) -> str:
     return _store_binding(qq, account, raw_b64)
 
 
-bm_help = on_command("bmhelp", priority=5, block=True)
-bm_bind = on_command("bmbind", priority=5, block=True)
-bm_export = on_command("bmexport", priority=5, block=True)
+bm_help = on_command("bmhelp", aliases={"bm帮助"}, priority=5, block=True)
+bm_bind = on_command("bmbind", aliases={"bm绑定"}, priority=5, block=True)
+bm_export = on_command("bmexport", aliases={"bm导出"}, priority=5, block=True)
 bm_export_revoke = on_message(priority=10, block=False)
-bm_rating = on_command("bmrating", priority=5, block=True)
-bm_song = on_command("bmsong", priority=5, block=True)
-bm_version = on_command("bmbotversion", priority=5, block=True)
-bm_addname = on_command("bmaddname", priority=5, block=True)
-bm_remove_name = on_command("bmremovename", priority=5, block=True)
-bm_name_list = on_command("bmnamelist", priority=5, block=True)
-bm_whitelist_add = on_command("bmaddtowhitelist", priority=5, block=True)
-bm_whitelist_remove = on_command("bmremovefromwhitelist", priority=5, block=True)
-bm_charter = on_command("bmcharter", priority=5, block=True)
-bm_charter_setup = on_command("bmsetuptheprimitivecharter", priority=5, block=True)
-bm_charter_related = on_command("bmrelatedcharter", priority=5, block=True)
-bm_charter_remove = on_command("bmremoverelatedcharter", priority=5, block=True)
-bm_charter_list = on_command("bmrelatedcharterlist", priority=5, block=True)
-bm_charter_unset = on_command("bmremovetheprimitivecharter", priority=5, block=True)
-bm_chart = on_command("bmchartlist", priority=5, block=True)
+bm_rating = on_command("bmrating", aliases={"bm查分"}, priority=5, block=True)
+bm_song = on_command("bmsong", aliases={"bm查歌"}, priority=5, block=True)
+bm_version = on_command("bmbotversion", aliases={"bm版本"}, priority=5, block=True)
+bm_addname = on_command("bmaddname", aliases={"bm添加别名"}, priority=5, block=True)
+bm_remove_name = on_command("bmremovename", aliases={"bm删除别名"}, priority=5, block=True)
+bm_name_list = on_command("bmnamelist", aliases={"bm别名列表"}, priority=5, block=True)
+bm_whitelist_add = on_command("bmaddtowhitelist", aliases={"bm添加白名单"}, priority=5, block=True)
+bm_whitelist_remove = on_command("bmremovefromwhitelist", aliases={"bm移除白名单"}, priority=5, block=True)
+bm_charter = on_command("bmcharter", aliases={"bm谱师"}, priority=5, block=True)
+bm_charter_setup = on_command("bmsetuptheprimitivecharter", aliases={"bm设置基元谱师"}, priority=5, block=True)
+bm_charter_related = on_command("bmrelatedcharter", aliases={"bm关联谱师"}, priority=5, block=True)
+bm_charter_remove = on_command("bmremoverelatedcharter", aliases={"bm解除关联谱师"}, priority=5, block=True)
+bm_charter_list = on_command("bmrelatedcharterlist", aliases={"bm谱师关联列表"}, priority=5, block=True)
+bm_charter_unset = on_command("bmremovetheprimitivecharter", aliases={"bm移除基元谱师"}, priority=5, block=True)
+bm_chart = on_command("bmchartlist", aliases={"bm定数表"}, priority=5, block=True)
 bm_connect = on_command("bmconnect", aliases={"bm猜猜谱"}, priority=5, block=True)
 bm_connect_pick = on_message(priority=6, block=False)
-bm_chart_preview = on_command("bmchart", priority=5, block=True)
-bm_skin = on_command("bmskin", priority=5, block=True)
+bm_chart_preview = on_command("bmchart", aliases={"bm谱面"}, priority=5, block=True)
+bm_skin = on_command("bmskin", aliases={"bm皮肤"}, priority=5, block=True)
 bm_skin_pick = on_message(priority=10, block=False)
-bm_random = on_command("bmrandom", priority=5, block=True)
-bm_n10 = on_command("bmn10", priority=5, block=True)
-bm_rating_style = on_command("bmratingstyle", priority=5, block=True)
+bm_random = on_command("bmrandom", aliases={"bm随机"}, priority=5, block=True)
+bm_n10 = on_command("bmn10", aliases={"bm曲池"}, priority=5, block=True)
+bm_rating_style = on_command("bmratingstyle", aliases={"bm查分样式"}, priority=5, block=True)
 bm_file_watch = on_message(priority=10, block=False)
 bm_song_pick = on_message(priority=10, block=False)
 bm_chart_pick = on_message(priority=10, block=False)
@@ -554,10 +554,10 @@ _load_bindings()
 _HELP_TEXT = (
     "🎵 Berry Melody 查分 Bot\n"
     "━━━━━━━━━━━━━━━━━━\n"
-    "/bmhelp — 查看本帮助\n"
-    "/bmbind — 绑定存档（任选一种方法）\n"
+    "/bm帮助 或 /bmhelp — 查看本帮助\n"
+    "/bm绑定 或 /bmbind — 绑定存档（任选一种方法）\n"
     "   ① 安卓通用（所有机型）：\n"
-    "      /bmbind → 打开文件管理 → Android → data →\n"
+    "      /bm绑定 → 打开文件管理 → Android → data →\n"
     "      com.skywaystudio.BerryMelody → files →\n"
     "      长按 FormalSave.txt 并发送至刚才的群聊\n"
     "      （部分机型选 data 后可能跳转一次，其他步骤照常）\n"
@@ -570,30 +570,30 @@ _HELP_TEXT = (
     "   ⑤ OPPO：导出方法同①安卓通用法\n"
     "   内容：从 <RSAKeyValue> 开始的完整存档（FormalSave.txt），\n"
     "   或已解密的 JSON 文本\n"
-    "/bmexport — 导出自己绑定过的存档（游戏可直接导入的 FormalSave.txt）\n"
-    "/bmrating — 以图片输出你的 Rating 查分\n"
-    "/bmratingstyle — 切换查分样式（新版/旧版）\n"
-    "/bmsong <曲名> — 单曲查询（支持模糊搜索）\n"
-    "/bmaddname <别名> — 为歌曲添加自定义别名（白名单）\n"
-    "/bmremovename <别名> — 删除歌曲别名（白名单）\n"
-    "/bmnamelist — 查看全部别名对应关系（白名单）\n"
-    "/bmaddtowhitelist <QQ> — 添加白名单（超管）\n"
-    "/bmremovefromwhitelist <QQ> — 移除白名单（超管）\n"
-    "/bmcharter <谱师> — 按谱师查询谱面（回复序号查看歌曲详情）\n"
-    "/bmsetuptheprimitivecharter <谱师> — 设置基元谱师名义（白名单）\n"
-    "/bmremovetheprimitivecharter <谱师> — 移除基元谱师名义（白名单）\n"
-    "/bmrelatedcharter <基元谱师> — 添加关联谱师名义（白名单）\n"
-    "/bmremoverelatedcharter <基元谱师> — 解除关联谱师名义（白名单）\n"
-    "/bmrelatedcharterlist — 查看全部谱师关联（白名单）\n"
-    "/bmchartlist <定数1> [定数2] [难度...] [分数] — 按定数区间生成定数表图\n"
+    "/bm导出 或 /bmexport — 导出自己绑定过的存档（游戏可直接导入的 FormalSave.txt）\n"
+    "/bm查分 或 /bmrating — 以图片输出你的 Rating 查分\n"
+    "/bm查分样式 或 /bmratingstyle — 切换查分样式（新版/旧版）\n"
+    "/bm查歌 或 /bmsong <曲名> — 单曲查询（支持模糊搜索）\n"
+    "/bm添加别名 或 /bmaddname <别名> — 为歌曲添加自定义别名（白名单）\n"
+    "/bm删除别名 或 /bmremovename <别名> — 删除歌曲别名（白名单）\n"
+    "/bm别名列表 或 /bmnamelist — 查看全部别名对应关系（白名单）\n"
+    "/bm添加白名单 或 /bmaddtowhitelist <QQ> — 添加白名单（超管）\n"
+    "/bm移除白名单 或 /bmremovefromwhitelist <QQ> — 移除白名单（超管）\n"
+    "/bm谱师 或 /bmcharter <谱师> — 按谱师查询谱面（回复序号查看歌曲详情）\n"
+    "/bm设置基元谱师 或 /bmsetuptheprimitivecharter <谱师> — 设置基元谱师名义（白名单）\n"
+    "/bm移除基元谱师 或 /bmremovetheprimitivecharter <谱师> — 移除基元谱师名义（白名单）\n"
+    "/bm关联谱师 或 /bmrelatedcharter <基元谱师> — 添加关联谱师名义（白名单）\n"
+    "/bm解除关联谱师 或 /bmremoverelatedcharter <基元谱师> — 解除关联谱师名义（白名单）\n"
+    "/bm谱师关联列表 或 /bmrelatedcharterlist — 查看全部谱师关联（白名单）\n"
+    "/bm定数表 或 /bmchartlist <定数1> [定数2] [难度...] [分数] — 按定数区间生成定数表图\n"
     "   13 表示 13.0~13.5，13+ 表示 13.6~13.9，13.4 表示精确 13.4\n"
     "   末尾加 score 启用成绩渲染模式（需绑定存档）\n"
-    "/bmrandom <定数1> [定数2] [难度...] — 在定数区间内随机挑一首曲目\n"
+    "/bm随机 或 /bmrandom <定数1> [定数2] [难度...] — 在定数区间内随机挑一首曲目\n"
     "/bm猜猜谱 或 /bmconnect — 30 秒内回复 1、2、3，找出同曲不同难度的谱面\n"
-"/bmchart <曲名> — 谱面预览图（先选曲目再选难度）\n"
-"/bmn10 — 查看 N10 固定曲池（22 首）\n"
-"/bmskin — 切换谱面预览的音符皮肤\n"
-"/bmbotversion — 查看 bot 版本\n"
+    "/bm谱面 或 /bmchart <曲名> — 谱面预览图（先选曲目再选难度）\n"
+    "/bm曲池 或 /bmn10 — 查看 N10 固定曲池（22 首）\n"
+    "/bm皮肤 或 /bmskin — 切换谱面预览的音符皮肤\n"
+    "/bm版本 或 /bmbotversion — 查看 bot 版本\n"
     "━━━━━━━━━━━━━━━━━━\n"
     "📱 存档位置：/Android/data/com.skywaystudio.BerryMelody/files/FormalSave.txt"
 )
