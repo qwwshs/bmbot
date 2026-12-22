@@ -1258,8 +1258,7 @@ def _active_columns(chart: ChartData) -> set[int]:
 
 
 def _snippet(chart: ChartData, index: int, skin: str) -> Image.Image:
-    if chart.note_skin != "Berry" and chart.note_skin in SKIN_SETS:
-        skin = chart.note_skin
+    # 猜猜谱整局使用发起人的皮肤，避免谱面自带皮肤泄露答案。
     left = _EDGE_PAD + index * (_COLUMN_WIDTH + _SEPARATOR_WIDTH)
     with _chart_image(chart, None, skin) as image:
         return image.crop((left, _TITLE_HEIGHT, left + _COLUMN_WIDTH,
