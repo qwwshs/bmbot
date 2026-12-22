@@ -4,7 +4,7 @@
 把音符按 beat→时间换算后铺到分栏预览图上：
 
 - 每 30 秒拆成一栏，从左到右排列，白色竖线分隔
-- Tap/Drag/Hold 用 note/ 素材渲染（Drag 染黄，Hold 素材主色连续粗线；
+- Tap/Drag/Hold 用 note/ 素材渲染（Drag 染黄，Hold 按纵向高度映射纹理；
   素材缺失回退蓝/黄/红）
 - 仅用 ``#speed`` 的 BpmChange 做 beat→时间换算（忽略第三位），
   流速（BpmMove/InitialSpeed）等属性不参与
@@ -142,8 +142,6 @@ _GUIDE_COLOR = (62, 66, 76)
 _NOTE_THICKNESS = 7
 # 音符素材/段长小于该像素数时不绘制
 _MIN_NOTE_PIXELS = 2
-# 素材主色统计时视为不透明的 alpha 下限
-_ALPHA_THRESHOLD = 100
 # 提取 Lanota_Drag 蓝色核心的阈值（b 下限 / 最小绿色分量）
 _BLUE_THRESHOLD = 150
 _BLUE_MIN_G = 80
@@ -154,14 +152,8 @@ _DYNAMIX_RAIL_RATIO = 11 / 69
 # Slide（Hold）透明度（0-255，128 = 50%）
 _HOLD_ALPHA = round(255 * 0.5)
 _ALPHA_MAX = 255
-# 透视矩阵求解时的奇异阈值
-_MATRIX_EPSILON = 1e-12
-# 纹理段长度阈值（像素）：小于该值视为退化段跳过
-_ZERO_LENGTH = 0.5
-
 _DEFAULT_BPM = 120.0
-# 结尾超出分钟分界的容差（秒），超出视为需要新一栏
-_SEGMENT_EPSILON = 0.5
+
 
 
 @dataclass(slots=True)
@@ -1221,9 +1213,8 @@ def render_chart_preview(
     chart: ChartData, display_name: str, skin: str = DEFAULT_SKIN
 ) -> bytes:
     """渲染谱面预览图，返回 PNG 字节。``skin`` 为音符皮肤名。"""
-    # 分钟段数：结尾只超出分界 _SEGMENT_EPSILON 以内的按整分钟算（避免空栏）
-    whole, remainder = divmod(chart.duration, _SEGMENT_SECONDS)
-    columns = max(1, int(whole) + (1 if remainder > _SEGMENT_EPSILON else 0))
+    # 仅忽略不足半个像素的浮点误差，保留跨栏的短尾。
+    columns = max(1, math.ceil(chart.duration / _SEGMENT_SECONDS - 0.5 / _COLUMN_HEIGHT))
     width = (
         _EDGE_PAD
         + columns * _COLUMN_WIDTH
@@ -1238,7 +1229,7 @@ def render_chart_preview(
     _draw_separators(draw, columns, height)
     _draw_black_lines(image, chart.black_lines, columns)
     if _draw_hold_layer(image, chart.notes, columns, skin):
-        # 跨栏 Slide 画完整多边形后，重画分隔线盖住越界部分
+        # 绘制 Slide 后，重画分隔线盖住越界部分
         _draw_separators(draw, columns, height)
     _draw_tap_drag(image, draw, chart.notes, columns, skin)
 
@@ -1337,7 +1328,7 @@ def _draw_hold_layer(
 ) -> bool:
     """绘制全部 Slide（Hold）到叠加层并合成，返回是否画了 Hold。
 
-    每个 Hold 画完整多边形（跨栏连续，不拆分），重叠处透明度累加。
+    每个 Hold 逐栏绘制，纹理跨栏连续，重叠处透明度累加。
     """
     hold_overlay: Image.Image | None = None
     for note in notes:
@@ -1537,24 +1528,6 @@ def _tinted_note_image(
     return _tinted_cache[key]
 
 
-_hold_color_cache: dict[str, tuple[int, int, int] | None] = {}
-
-
-def _hold_color(skin: str = DEFAULT_SKIN) -> tuple[int, int, int]:
-    """指定皮肤 Hold 素材主色（素材是平条，直接用色画连续粗线），缺失回退红。"""
-    if skin not in _hold_color_cache:
-        color: tuple[int, int, int] | None = None
-        image = _note_image("Hold", skin)
-        if image is not None:
-            pixels = [p[:3] for p in image.getdata() if p[3] > _ALPHA_THRESHOLD]
-            if pixels:
-                color = tuple(
-                    sum(c[i] for c in pixels) // len(pixels) for i in range(3)
-                )
-        _hold_color_cache[skin] = color
-    return _hold_color_cache[skin] or NOTE_COLORS["Hold"]
-
-
 # 已拉伸的 note 素材缓存：同一 (皮肤, 类型, 目标宽) 只拉伸一次
 # （大纹理如 Lanota 1780x304 每音符都做裁剪+缩放会非常慢）
 _note_resized_cache: dict[tuple[str, str, int], Image.Image] = {}
@@ -1745,193 +1718,68 @@ def _draw_note_bar(
     )
 
 
-def _perspective_matrix(
-    src_pts: list[tuple[float, float]], dst_pts: list[tuple[float, float]]
-) -> tuple[float, float, float, float, float, float, float, float]:
-    """解 8 元线性方程组，求把 dst 四点映射到 src 四点的透视系数。
-
-    PIL PERSPECTIVE 系数为输出像素 → 输入像素：
-        u = (a x + b y + c) / (g x + h y + 1)
-        v = (d x + e y + f) / (g x + h y + 1)
-    """
-    matrix: list[list[float]] = []
-    for (x, y), (u, v) in zip(dst_pts, src_pts):
-        matrix.append([x, y, 1, 0, 0, 0, -u * x, -u * y, u])
-        matrix.append([0, 0, 0, x, y, 1, -v * x, -v * y, v])
-    for col in range(8):
-        pivot = max(range(col, 8), key=lambda r: abs(matrix[r][col]))
-        matrix[col], matrix[pivot] = matrix[pivot], matrix[col]
-        pivot_val = matrix[col][col]
-        if abs(pivot_val) < _MATRIX_EPSILON:
-            raise ValueError("degenerate quad")  # noqa: TRY003
-        for row in range(8):
-            if row == col:
-                continue
-            factor = matrix[row][col] / pivot_val
-            for c in range(col, 9):
-                matrix[row][c] -= factor * matrix[col][c]
-    return tuple(matrix[i][8] / matrix[i][i] for i in range(8))
+@lru_cache(maxsize=len(SKIN_SETS))
+def _hold_texture(skin: str) -> Image.Image:
+    """预乘透明度，避免每条扫描线都转换整张纹理。"""
+    source = _note_image("Hold", skin)
+    if source is None:
+        source = Image.new("RGBA", (1, 1), (*NOTE_COLORS["Hold"], 255))
+    texture = source.copy()
+    texture.putalpha(source.getchannel("A").point(lambda a: a * _HOLD_ALPHA // _ALPHA_MAX))
+    return texture.convert("RGBa")
 
 
-def _draw_hold_segment(  # noqa: PLR0913, PLR0917
-    layer: Image.Image,
-    slice_img: Image.Image,
-    p1: tuple[float, float, float],
-    p2: tuple[float, float, float],
-    left: int,
-    top: int,
-) -> None:
-    """把 Hold 素材切片透视映射到 p1→p2 段四边形并叠加到 layer（50% alpha）。"""
-    x1, y1, h1 = p1
-    x2, y2, h2 = p2
-    sw, sh = slice_img.size
-    quad = [
-        (x1 - h1 - left, y1 - top),
-        (x1 + h1 - left, y1 - top),
-        (x2 + h2 - left, y2 - top),
-        (x2 - h2 - left, y2 - top),
-    ]
-    qx = [p[0] for p in quad]
-    qy = [p[1] for p in quad]
-    bx0, by0 = min(qx), min(qy)
-    bx1, by1 = max(qx), max(qy)
-    bw, bh = round(bx1 - bx0) + 1, round(by1 - by0) + 1
-    if bw < 1 or bh < 1:
-        return
-    dst = [(qx[i] - bx0, qy[i] - by0) for i in range(4)]
-    src = [(0, 0), (sw, 0), (sw, sh), (0, sh)]
-    try:
-        coeffs = _perspective_matrix(src, dst)
-    except ValueError:
-        return
-    warped = slice_img.transform(
-        (bw, bh), Image.Transform.PERSPECTIVE, coeffs, Image.Resampling.BILINEAR
-    )
-    if _HOLD_ALPHA < _ALPHA_MAX:
-        a_ch = warped.getchannel("A").point(lambda v: v * _HOLD_ALPHA // _ALPHA_MAX)
-        warped.putalpha(a_ch)
-    # alpha_composite：半透明源做正规 src-over 叠加（paste 会按 mask 混合 RGB）
-    layer.alpha_composite(warped, (round(bx0), round(by0)))
-
-
-def _draw_hold_on_layer(  # noqa: C901, PLR0912, PLR0915
+def _draw_hold_on_layer(
     overlay: Image.Image,
     note: Note,
     columns: int,
     skin: str = DEFAULT_SKIN,
 ) -> None:
-    """把一个 Slide（Hold）画到叠加层，alpha 逐层累加。
-
-    跨分栏处插入边界点，每列的多边形都延伸到栏边界（避免截断）。
-    有 Hold 素材时按路径分段做透视纹理映射（素材纵向切片对应各段长度），
-    素材缺失回退纯色多边形。每个 Hold 画到自身包围盒大小的图层上再合成。
-    """
-    texture = _note_image("Hold", skin)
-    if texture is not None:
-        texture = _crop_alpha(texture)
-    color = _hold_color(skin)
-    half_scale = (_COLUMN_WIDTH - 2 * _LANE_PAD) / 2
-    # 1) 跨栏边界处插入 (t, x, 宽, 列) 点：边界点同时加入两列，
-    #    使每列的多边形都延伸到栏边界（避免截断）
-    raw = list(note.points)
-    expanded: list[tuple[float, float, float, int]] = []
-    for p1, p2 in zip(raw, raw[1:]):
-        c1 = _note_col(p1[0], columns)
-        c2 = _note_col(p2[0], columns)
-        expanded.append((p1[0], p1[1], p1[2], c1))
-        if c1 != c2:
-            boundary = (c1 + 1) * _SEGMENT_SECONDS
-            frac = (boundary - p1[0]) / (p2[0] - p1[0])
-            x_b = p1[1] + (p2[1] - p1[1]) * frac
-            w_b = p1[2] + (p2[2] - p1[2]) * frac
-            expanded.append((boundary, x_b, w_b, c1))  # 上一列末尾（栏顶）
-            expanded.append((boundary, x_b, w_b, c2))  # 下一列开头（栏底）
-    if raw:
-        expanded.append(
-            (raw[-1][0], raw[-1][1], raw[-1][2], _note_col(raw[-1][0], columns))
-        )
-    # 2) 转像素坐标（带列号）
-    pts: list[tuple[float, float, float, int]] = []
-    for t, x, width, col in expanded:
-        px = _note_x(x, col)
-        half = width * half_scale
-        pts.append((px, _note_y(t, col), half, col))
-    if not pts:
+    """沿 BM_Editor 的 Hold 网格左右边插值，纵向 UV 取整条 Hold 的相对高度。"""
+    if not note.points:
         return
-    # 3) 包围盒（±1px 抗锯齿余量）
-    xs = [px - half for px, py, half, _ in pts]
-    xs += [px + half for px, py, half, _ in pts]
-    ys = [py for px, py, half, _ in pts]
-    if len(note.points) == 1:
-        thickness = _NOTE_THICKNESS / 2
-        _, py, _, _ = pts[0]
-        ys.extend((py - thickness, py + thickness))
-    left, top = max(0, int(min(xs)) - 1), max(0, int(min(ys)) - 1)
-    right, bottom = (
-        min(overlay.width - 1, int(max(xs)) + 1),
-        min(overlay.height - 1, int(max(ys)) + 1),
-    )
-    if right <= left or bottom <= top:
-        return
-    layer = Image.new(
-        "RGBA", (right - left + 1, bottom - top + 1), (0, 0, 0, 0)
-    )
-    # 4) 按段绘制：同列相邻两点组成一个纹理四边形
-    if texture is not None and len(pts) > 1:
-        segments: list[
-            tuple[tuple[float, float, float], tuple[float, float, float], float]
-        ] = []
-        total = 0.0
-        for (x1, y1, h1, c1), (x2, y2, h2, c2) in zip(pts, pts[1:]):
-            if c1 != c2:
-                continue
-            length = math.hypot(x2 - x1, y2 - y1)
-            if length < _ZERO_LENGTH:
-                continue
-            segments.append(((x1, y1, h1), (x2, y2, h2), length))
-            total += length
-        if segments and total > _ZERO_LENGTH:
-            tw, th = texture.size
-            cum = 0.0
-            for p1, p2, length in segments:
-                y0 = int(th * cum / total)
-                cum += length
-                y1t = max(y0 + 1, int(th * cum / total))
-                slice_img = texture.crop((0, y0, tw, min(th, y1t)))
-                _draw_hold_segment(layer, slice_img, p1, p2, left, top)
-    else:
-        ldraw = ImageDraw.Draw(layer)
-        groups: dict[int, list[tuple[float, float, float]]] = {}
-        for px, py, half, col in pts:
-            groups.setdefault(col, []).append((px, py, half))
-        for group_pts in groups.values():
-            if len(group_pts) == 1:
-                # 单点组：横向小条（避免出现圆球）
-                px, py, half = group_pts[0]
-                thickness = _NOTE_THICKNESS / 2
-                ldraw.rounded_rectangle(
-                    (
-                        px - half - left,
-                        py - thickness - top,
-                        px + half - left,
-                        py + thickness - top,
-                    ),
-                    radius=3,
-                    fill=(*color, _HOLD_ALPHA),
+    points = note.points
+    if len(points) == 1:
+        t, x, width = points[0]
+        dt = _NOTE_THICKNESS * _SEGMENT_SECONDS / (2 * _COLUMN_HEIGHT)
+        points = [(t - dt, x, width), (t + dt, x, width)]
+    start = min(p[0] for p in points)
+    end = max(p[0] for p in points)
+    texture = _hold_texture(skin)
+    seconds_per_pixel = _SEGMENT_SECONDS / _COLUMN_HEIGHT
+    for a, b in zip(points, points[1:]):
+        (t0, x0, w0), (t1, x1, w1) = sorted((a, b))
+        if t0 == t1:
+            continue
+        for col in range(_note_col(t0, columns), _note_col(t1, columns) + 1):
+            # 按像素中心取半开区间，相邻段共享边界，不重复混合或漏行。
+            top = max(_TITLE_HEIGHT, math.ceil(_note_y(t1, col) - 0.5))
+            bottom = min(_TITLE_HEIGHT + _COLUMN_HEIGHT, math.ceil(_note_y(t0, col) - 0.5))
+            for y in range(top, bottom):
+                t = (col + 1) * _SEGMENT_SECONDS - (y + 0.5 - _TITLE_HEIGHT) * seconds_per_pixel
+                ratio = (t - t0) / (t1 - t0)
+                x = x0 + (x1 - x0) * ratio
+                width = w0 + (w1 - w0) * ratio
+                left = _note_x(x - width, col)
+                right = _note_x(x + width, col)
+                first = max(0, math.ceil(left - 0.5))
+                last = min(overlay.width, math.ceil(right - 0.5))
+                if first >= last:
+                    continue
+                # Unity 的 v=0 在底部，Pillow 的第 0 行在顶部。
+                v = (end - t) / (end - start) * texture.height
+                scale = texture.width / (right - left)
+                row = texture.transform(
+                    (last - first, 1),
+                    Image.Transform.AFFINE,
+                    (scale, 0, (first - left) * scale, 0, 0, v),
+                    Image.Resampling.BILINEAR,
                 )
-                continue
-            lefts = [(px - half - left, py - top) for px, py, half in group_pts]
-            rights = [
-                (px + half - left, py - top)
-                for px, py, half in reversed(group_pts)
-            ]
-            ldraw.polygon(lefts + rights, fill=(*color, _HOLD_ALPHA))
-    region = overlay.crop((left, top, right + 1, bottom + 1))
-    overlay.paste(Image.alpha_composite(region, layer), (left, top))
+                overlay.alpha_composite(row.convert("RGBA"), (first, y))
 
 
 def _note_col(t: float, columns: int) -> int:
-    return min(int(t // _SEGMENT_SECONDS), columns - 1)
+    return max(0, min(int(t // _SEGMENT_SECONDS), columns - 1))
 
 
 def _note_x(x: float, col: int) -> float:
