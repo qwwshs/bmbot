@@ -1258,9 +1258,11 @@ def _active_columns(chart: ChartData) -> set[int]:
 
 
 def _snippet(chart: ChartData, index: int) -> Image.Image:
-    # 显式指定的 Berry 也保留；未指定时每个片段独立抽取。
-    skin = chart.note_skin or random.choice(tuple(SKIN_SETS))
-    if skin not in SKIN_SETS:
+    # Berry 视为未指定，每个片段独立抽取。
+    skin = chart.note_skin
+    if not skin or skin == "Berry":
+        skin = random.choice(tuple(SKIN_SETS))
+    elif skin not in SKIN_SETS:
         skin = DEFAULT_SKIN
     left = _EDGE_PAD + index * (_COLUMN_WIDTH + _SEPARATOR_WIDTH)
     with _chart_image(chart, None, skin) as image:
