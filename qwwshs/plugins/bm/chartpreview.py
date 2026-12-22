@@ -1257,15 +1257,18 @@ def _active_columns(chart: ChartData) -> set[int]:
     return {_note_col(n.points[0][0], count) for n in chart.notes if n.points}
 
 
-def _snippet(chart: ChartData, index: int, skin: str) -> Image.Image:
-    # 猜猜谱整局使用发起人的皮肤，避免谱面自带皮肤泄露答案。
+def _snippet(chart: ChartData, index: int) -> Image.Image:
+    # 显式指定的 Berry 也保留；未指定时每个片段独立抽取。
+    skin = chart.note_skin or random.choice(tuple(SKIN_SETS))
+    if skin not in SKIN_SETS:
+        skin = DEFAULT_SKIN
     left = _EDGE_PAD + index * (_COLUMN_WIDTH + _SEPARATOR_WIDTH)
     with _chart_image(chart, None, skin) as image:
         return image.crop((left, _TITLE_HEIGHT, left + _COLUMN_WIDTH,
                            _TITLE_HEIGHT + _COLUMN_HEIGHT))
 
 
-def render_connect(skin: str) -> tuple[bytes, bytes, int, list[tuple[str, str]]]:
+def render_connect() -> tuple[bytes, bytes, int, list[tuple[str, str]]]:
     """返回题图、选项图、正确序号和题面及三个选项的曲名难度。"""
     songs = [name for name in get_song_constants() if not is_removed_song(name)]
     random.shuffle(songs)
@@ -1296,9 +1299,9 @@ def render_connect(skin: str) -> tuple[bytes, bytes, int, list[tuple[str, str]]]
         index = random.choice(sorted(active))
         if not choices:
             question = (song, charts[0][0])
-            clue = _png(_snippet(charts[0][1], index, skin))
+            clue = _png(_snippet(charts[0][1], index))
         diff, chart, _ = charts[-1]
-        choices.append((song, diff, _snippet(chart, index, skin)))
+        choices.append((song, diff, _snippet(chart, index)))
         if len(choices) == 3:
             break
     if len(choices) < 3:

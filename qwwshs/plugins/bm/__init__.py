@@ -1924,9 +1924,8 @@ async def handle_connect(bot: Bot, event: MessageEvent) -> None:
         await bm_connect.finish("你已有一局猜猜谱正在进行。")
     _connect_games[key] = None
     try:
-        skin = _chart_skins.get(str(event.user_id), DEFAULT_SKIN)
         try:
-            clue, board, answer, labels = await asyncio.to_thread(render_connect, skin)
+            clue, board, answer, labels = await asyncio.to_thread(render_connect)
         except Exception:
             logger.exception("猜猜谱出题失败")
             await bm_connect.finish("谱面生成失败，请稍后再试。")
