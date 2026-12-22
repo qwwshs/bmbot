@@ -3,7 +3,7 @@
 解析 ``chart/`` 目录下的谱面文本（AssetStudio 解包导出的 TextAsset），
 把音符按 beat→时间换算后铺到分栏预览图上：
 
-- 每 30 秒拆成一栏，从左到右排列，白色竖线分隔
+- 每 15 秒拆成一栏，从左到右排列，白色竖线分隔
 - Tap/Drag/Hold 用 note/ 素材渲染（Drag 染黄，Hold 按纵向高度映射纹理；
   素材缺失回退蓝/黄/红）
 - 仅用 ``#speed`` 的 BpmChange 做 beat→时间换算（忽略第三位），
@@ -15,6 +15,7 @@ from __future__ import annotations
 import io
 import math
 import re
+import random
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -1213,8 +1214,22 @@ def render_chart_preview(
     chart: ChartData, display_name: str, skin: str = DEFAULT_SKIN
 ) -> bytes:
     """渲染谱面预览图，返回 PNG 字节。``skin`` 为音符皮肤名。"""
+    return _png(_chart_image(chart, display_name, skin))
+
+
+def _png(image: Image.Image) -> bytes:
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def _column_count(chart: ChartData) -> int:
     # 仅忽略不足半个像素的浮点误差，保留跨栏的短尾。
-    columns = max(1, math.ceil(chart.duration / _SEGMENT_SECONDS - 0.5 / _COLUMN_HEIGHT))
+    return max(1, math.ceil(chart.duration / _SEGMENT_SECONDS - 0.5 / _COLUMN_HEIGHT))
+
+
+def _chart_image(chart: ChartData, display_name: str | None, skin: str) -> Image.Image:
+    columns = _column_count(chart)
     width = (
         _EDGE_PAD
         + columns * _COLUMN_WIDTH
@@ -1225,7 +1240,8 @@ def render_chart_preview(
     image = Image.new("RGB", (width, height), _BG)
     draw = ImageDraw.Draw(image)
 
-    _draw_title(draw, width, chart, display_name)
+    if display_name is not None:
+        _draw_title(draw, width, chart, display_name)
     _draw_separators(draw, columns, height)
     _draw_black_lines(image, chart.black_lines, columns)
     if _draw_hold_layer(image, chart.notes, columns, skin):
@@ -1233,9 +1249,76 @@ def render_chart_preview(
         _draw_separators(draw, columns, height)
     _draw_tap_drag(image, draw, chart.notes, columns, skin)
 
-    buffer = io.BytesIO()
-    image.save(buffer, format="PNG")
-    return buffer.getvalue()
+    return image
+
+
+def _active_columns(chart: ChartData) -> set[int]:
+    count = _column_count(chart)
+    return {_note_col(n.points[0][0], count) for n in chart.notes if n.points}
+
+
+def _snippet(chart: ChartData, index: int, skin: str) -> Image.Image:
+    if chart.note_skin != "Berry" and chart.note_skin in SKIN_SETS:
+        skin = chart.note_skin
+    left = _EDGE_PAD + index * (_COLUMN_WIDTH + _SEPARATOR_WIDTH)
+    with _chart_image(chart, None, skin) as image:
+        return image.crop((left, _TITLE_HEIGHT, left + _COLUMN_WIDTH,
+                           _TITLE_HEIGHT + _COLUMN_HEIGHT))
+
+
+def render_connect(skin: str) -> tuple[bytes, bytes, int, list[tuple[str, str]]]:
+    """返回题图、选项图、正确序号和题面及三个选项的曲名难度。"""
+    songs = [name for name in get_song_constants() if not is_removed_song(name)]
+    random.shuffle(songs)
+    choices = []
+    for song in songs:
+        diffs = available_diffs(song)
+        needed = 1 if choices else 2
+        if len(diffs) < needed:
+            continue
+        charts = []
+        for diff in random.sample(diffs, len(diffs)):
+            found = _chart_file(song, diff)
+            if not found:
+                continue
+            try:
+                chart = parse_chart(found[0])
+            except (OSError, ValueError):
+                continue
+            active = _active_columns(chart)
+            if charts:
+                active &= charts[0][2]
+            if active:
+                charts.append((diff, chart, active))
+            if len(charts) == needed:
+                break
+        if len(charts) < needed:
+            continue
+        index = random.choice(sorted(active))
+        if not choices:
+            question = (song, charts[0][0])
+            clue = _png(_snippet(charts[0][1], index, skin))
+        diff, chart, _ = charts[-1]
+        choices.append((song, diff, _snippet(chart, index, skin)))
+        if len(choices) == 3:
+            break
+    if len(choices) < 3:
+        raise ValueError("可用谱面不足")
+
+    random.shuffle(choices)
+    gap = 8
+    board = Image.new("RGB", (3 * _COLUMN_WIDTH + 2 * gap, _COLUMN_HEIGHT + 88), "white")
+    draw = ImageDraw.Draw(board)
+    labels = [question]
+    for i, (song, diff, snippet) in enumerate(choices):
+        x = i * (_COLUMN_WIDTH + gap)
+        board.paste(snippet, (x, 0))
+        draw.text((x + _COLUMN_WIDTH // 2, _COLUMN_HEIGHT + 44), str(i + 1),
+                  font=_font(56, bold=True), fill="#19263b", anchor="mm")
+        labels.append((song, diff))
+        if song == question[0]:
+            answer = i + 1
+    return clue, _png(board), answer, labels
 
 
 def _draw_title(

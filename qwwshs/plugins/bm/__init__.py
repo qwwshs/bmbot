@@ -17,7 +17,6 @@ import json
 import random
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 import httpx
 from nonebot import get_plugin_config, on_command, on_message, on_notice
@@ -30,6 +29,7 @@ from nonebot.adapters.onebot.v11 import (
     MessageSegment,
 )
 from nonebot.log import logger
+from nonebot.matcher import Matcher
 from nonebot.params import CommandArg
 from nonebot.plugin import PluginMetadata
 from pydantic import BaseModel
@@ -54,6 +54,7 @@ from .chartpreview import (
     find_chart,
     parse_chart,
     render_chart_preview,
+    render_connect,
 )
 from .constants import DATA_DIR, ConstantsError, get_song_constants
 from .decrypt import (
@@ -98,9 +99,6 @@ from .song import (
     save_aliases,
     search_songs,
 )
-
-if TYPE_CHECKING:
-    from nonebot.matcher import Matcher
 
 __plugin_meta__ = PluginMetadata(
     name="Berry Melody 查分",
@@ -533,6 +531,8 @@ bm_charter_remove = on_command("bmremoverelatedcharter", priority=5, block=True)
 bm_charter_list = on_command("bmrelatedcharterlist", priority=5, block=True)
 bm_charter_unset = on_command("bmremovetheprimitivecharter", priority=5, block=True)
 bm_chart = on_command("bmchartlist", priority=5, block=True)
+bm_connect = on_command("bmconnect", aliases={"bm猜猜谱"}, priority=5, block=True)
+bm_connect_pick = on_message(priority=6, block=False)
 bm_chart_preview = on_command("bmchart", priority=5, block=True)
 bm_skin = on_command("bmskin", priority=5, block=True)
 bm_skin_pick = on_message(priority=10, block=False)
@@ -589,6 +589,7 @@ _HELP_TEXT = (
     "   13 表示 13.0~13.5，13+ 表示 13.6~13.9，13.4 表示精确 13.4\n"
     "   末尾加 score 启用成绩渲染模式（需绑定存档）\n"
     "/bmrandom <定数1> [定数2] [难度...] — 在定数区间内随机挑一首曲目\n"
+    "/bm猜猜谱 或 /bmconnect — 30 秒内回复 1、2、3，找出同曲不同难度的谱面\n"
 "/bmchart <曲名> — 谱面预览图（先选曲目再选难度）\n"
 "/bmn10 — 查看 N10 固定曲池（22 首）\n"
 "/bmskin — 切换谱面预览的音符皮肤\n"
@@ -1910,6 +1911,56 @@ async def _handle_chart_impl(event: MessageEvent, arg: Message) -> None:
         await bm_chart.send("⏳ 生成中，请稍候…")
     img_bytes = await asyncio.to_thread(render_chart_table, charts)
     await _send_chart_table(img_bytes, charts)
+
+
+# OneBot 的群聊 session_id 同时包含群号和用户号。
+_connect_games: dict[tuple[str, str], tuple[asyncio.Future, float] | None] = {}
+
+
+@bm_connect.handle()
+async def handle_connect(bot: Bot, event: MessageEvent) -> None:
+    key = (bot.self_id, event.get_session_id())
+    if key in _connect_games:
+        await bm_connect.finish("你已有一局猜猜谱正在进行。")
+    _connect_games[key] = None
+    try:
+        skin = _chart_skins.get(str(event.user_id), DEFAULT_SKIN)
+        try:
+            clue, board, answer, labels = await asyncio.to_thread(render_connect, skin)
+        except Exception:
+            logger.exception("猜猜谱出题失败")
+            await bm_connect.finish("谱面生成失败，请稍后再试。")
+        await bm_connect.send("猜猜谱 · 记住这段谱面" + MessageSegment.image(clue))
+        await bm_connect.send(
+            "哪一列是同一首歌的另一难度？请发起人在 30 秒内回复 1、2 或 3。"
+            + MessageSegment.image(board)
+        )
+        loop = asyncio.get_running_loop()
+        reply = loop.create_future()
+        _connect_games[key] = (reply, loop.time() + 30)
+        try:
+            pick = await asyncio.wait_for(reply, 30)
+            result = "答对了！" if pick == answer else f"你选了 {pick}，答错了。"
+        except asyncio.TimeoutError:
+            result = "时间到！"
+        lines = [f"{result}正确答案是 {answer}。"]
+        for label, (song, diff) in zip(("题面", "1", "2", "3"), labels):
+            lines.append(f"{label}  {_display_name(song)}（{diff}）")
+        await bm_connect.finish("\n".join(lines), at_sender=True)
+    finally:
+        _connect_games.pop(key, None)
+
+
+@bm_connect_pick.handle()
+async def handle_connect_pick(bot: Bot, event: MessageEvent, matcher: Matcher) -> None:
+    game = _connect_games.get((bot.self_id, event.get_session_id()))
+    if not game:
+        return
+    reply, deadline = game
+    value = str(event.get_message()).strip()
+    if value in ("1", "2", "3") and not reply.done() and asyncio.get_running_loop().time() < deadline:
+        matcher.stop_propagation()
+        reply.set_result(int(value))
 
 
 @bm_chart_preview.handle()
