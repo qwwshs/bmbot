@@ -135,6 +135,7 @@ _SEPARATOR_WIDTH = 4
 _EDGE_PAD = 24  # 图整体左右边距
 _LANE_PAD = 42  # 轨道左右留白（音符 x ∈ [-1, 1] 映射到这段范围）
 _TITLE_HEIGHT = 64
+_COLUMN_MARGIN = 8  # 保留位于时间边界的音符上下半部
 _BG = (22, 24, 30)
 _TITLE_COLOR = (232, 233, 238)
 _SUB_COLOR = (128, 132, 142)
@@ -1236,7 +1237,7 @@ def _chart_image(chart: ChartData, display_name: str | None, skin: str) -> Image
         + (columns - 1) * _SEPARATOR_WIDTH
         + _EDGE_PAD
     )
-    height = _TITLE_HEIGHT + _COLUMN_HEIGHT + 8
+    height = _TITLE_HEIGHT + _COLUMN_HEIGHT + _COLUMN_MARGIN
     image = Image.new("RGB", (width, height), _BG)
     draw = ImageDraw.Draw(image)
 
@@ -1269,8 +1270,8 @@ def _snippet_skin(chart: ChartData) -> str:
 
 def _crop_column(image: Image.Image, index: int) -> Image.Image:
     left = _EDGE_PAD + index * (_COLUMN_WIDTH + _SEPARATOR_WIDTH)
-    return image.crop((left, _TITLE_HEIGHT, left + _COLUMN_WIDTH,
-                       _TITLE_HEIGHT + _COLUMN_HEIGHT))
+    return image.crop((left, _TITLE_HEIGHT - _COLUMN_MARGIN, left + _COLUMN_WIDTH,
+                       _TITLE_HEIGHT + _COLUMN_HEIGHT + _COLUMN_MARGIN))
 
 
 def _snippet(chart: ChartData, index: int) -> Image.Image:
@@ -1280,30 +1281,45 @@ def _snippet(chart: ChartData, index: int) -> Image.Image:
 
 def _connect_board(columns: list[tuple[str, Image.Image]]) -> bytes:
     gap = 8
-    board = Image.new("RGB", (4 * _COLUMN_WIDTH + 3 * gap, _COLUMN_HEIGHT + 88), "white")
+    label_top = columns[0][1].height + 48
+    board = Image.new("RGB", (4 * _COLUMN_WIDTH + 3 * gap, label_top + 88), "white")
     draw = ImageDraw.Draw(board)
     for i, (label, snippet) in enumerate(columns):
         x = i * (_COLUMN_WIDTH + gap)
         board.paste(snippet, (x, 0))
-        draw.text((x + _COLUMN_WIDTH // 2, _COLUMN_HEIGHT + 44), label,
+        draw.text((x + _COLUMN_WIDTH // 2, label_top + 44), label,
                   font=_font(56, bold=True), fill="#19263b", anchor="mm")
     return _png(board)
 
 
-def render_connect_one() -> tuple[bytes, str, list[tuple[str, str]]]:
-    """同一张谱面连续四栏，答案为按时间先后读取的显示编号。"""
-    songs = [name for name in get_song_constants() if not is_removed_song(name)]
-    random.shuffle(songs)
-    for song in songs:
-        diffs = available_diffs(song)
-        for diff in random.sample(diffs, len(diffs)):
-            found = _chart_file(song, diff)
-            if not found:
-                continue
+class ConnectUnavailable(ValueError):
+    """曲库无法满足本局的难度或片段要求。"""
+
+
+def _connect_pool() -> dict[str, list[str]]:
+    return {
+        song: [d for d in _CHART_DIFFS if entry.get(d) is not None]
+        for song, entry in get_song_constants().items() if not is_removed_song(song)
+    }
+
+
+def _connect_charts(song: str, diffs: list[str]):
+    for diff in random.sample(diffs, len(diffs)):
+        found = _chart_file(song, diff)
+        if found:
             try:
                 chart = parse_chart(found[0])
             except (OSError, ValueError):
                 continue
+            yield diff, chart
+
+
+def render_connect_one(difficulty: str | None = None) -> tuple[bytes, str, list[tuple[str, str]]]:
+    """同一张谱面连续四栏，答案为按时间先后读取的显示编号。"""
+    pool = _connect_pool()
+    for song in random.sample(list(pool), len(pool)):
+        diffs = [d for d in pool[song] if not difficulty or d == difficulty]
+        for diff, chart in _connect_charts(song, diffs):
             active = _active_columns(chart)
             starts = [i for i in active if all(i + j in active for j in range(1, 4))]
             if not starts:
@@ -1319,47 +1335,48 @@ def render_connect_one() -> tuple[bytes, str, list[tuple[str, str]]]:
             board = _connect_board([(str(i), pieces[idx]) for i, idx in enumerate(order, 1)])
             answer = "".join(str(order.index(idx) + 1) for idx in range(4))
             return board, answer, [(song, diff)]
-    raise ValueError("没有可用的连续四栏谱面")
+    raise ConnectUnavailable("该条件下没有可用的连续四段谱面，请更换难度。")
 
 
-def render_connect() -> tuple[bytes, int, list[tuple[str, str]]]:
-    """返回四列合图、正确序号和题面及三个选项的曲名难度。"""
-    songs = [name for name in get_song_constants() if not is_removed_song(name)]
-    random.shuffle(songs)
-    choices = []
-    for song in songs:
-        diffs = available_diffs(song)
-        needed = 1 if choices else 2
-        if len(diffs) < needed:
+def _connect_pair(pool, question_diff, option_diff):
+    for song in random.sample(list(pool), len(pool)):
+        diffs = pool[song]
+        if len(diffs) < 2 or (option_diff and option_diff not in diffs):
             continue
-        charts = []
-        for diff in random.sample(diffs, len(diffs)):
-            found = _chart_file(song, diff)
-            if not found:
-                continue
-            try:
-                chart = parse_chart(found[0])
-            except (OSError, ValueError):
-                continue
+        questions = [d for d in diffs if (not question_diff or d == question_diff) and d != option_diff]
+        for first, chart in _connect_charts(song, questions):
             active = _active_columns(chart)
-            if charts:
-                active &= charts[0][2]
+            options = [d for d in diffs if d != first and (not option_diff or d == option_diff)]
+            for second, other in _connect_charts(song, options):
+                shared = active & _active_columns(other)
+                if shared:
+                    index = random.choice(sorted(shared))
+                    return (song, first), _snippet(chart, index), (song, second, _snippet(other, index))
+    raise ConnectUnavailable("没有歌曲同时具备符合条件的两张谱面和对应片段，请更换难度。")
+
+
+def render_connect(
+    question_diff: str | None = None, option_diff: str | None = None
+) -> tuple[bytes, int, list[tuple[str, str]]]:
+    """题面和正确选项同曲不同难度，三个选项均遵守选项难度限制。"""
+    pool = _connect_pool()
+    if option_diff and sum(option_diff in diffs for diffs in pool.values()) < 3:
+        raise ConnectUnavailable(f"{option_diff} 难度不足三首，无法生成三个选项，请更换难度。")
+    question, clue, correct = _connect_pair(pool, question_diff, option_diff)
+    choices = [correct]
+    # 重新遍历整个曲池，缺少题面难度的歌仍可作干扰项。
+    del pool[question[0]]
+    for song in random.sample(list(pool), len(pool)):
+        diffs = [d for d in pool[song] if not option_diff or d == option_diff]
+        for diff, chart in _connect_charts(song, diffs):
+            active = _active_columns(chart)
             if active:
-                charts.append((diff, chart, active))
-            if len(charts) == needed:
+                choices.append((song, diff, _snippet(chart, random.choice(sorted(active)))))
                 break
-        if len(charts) < needed:
-            continue
-        index = random.choice(sorted(active))
-        if not choices:
-            question = (song, charts[0][0])
-            clue = _snippet(charts[0][1], index)
-        diff, chart, _ = charts[-1]
-        choices.append((song, diff, _snippet(chart, index)))
         if len(choices) == 3:
             break
     if len(choices) < 3:
-        raise ValueError("可用谱面不足")
+        raise ConnectUnavailable("符合条件的可用谱面不足三首，请更换难度。")
 
     random.shuffle(choices)
     columns = [("题目", clue)]

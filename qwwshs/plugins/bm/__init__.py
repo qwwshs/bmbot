@@ -54,6 +54,7 @@ from .chartpreview import (
     find_chart,
     parse_chart,
     render_chart_preview,
+    ConnectUnavailable,
     render_connect,
     render_connect_one,
 )
@@ -590,8 +591,8 @@ _HELP_TEXT = (
     "   13 表示 13.0~13.5，13+ 表示 13.6~13.9，13.4 表示精确 13.4\n"
     "   末尾加 score 启用成绩渲染模式（需绑定存档）\n"
     "/bm随机 或 /bmrandom <定数1> [定数2] [难度...] — 在定数区间内随机挑一首曲目\n"
-    "/bm猜猜谱 或 /bmconnect — 60 秒内回复 1、2、3，找出同曲不同难度的谱面\n"
-    "/bm连单谱 或 /bmconnect one — 30 秒内按原谱顺序回复四段编号，如 3142\n"
+    "/bm猜猜谱 或 /bmconnect [题面难度] [选项难度] — 60 秒内回复 1、2 或 3，找出同曲不同难度的谱面\n"
+    "/bm连单谱 或 /bmconnect one [难度] — 60 秒内按原谱顺序回复四段编号，如 3142\n"
     "/bm谱面 或 /bmchart <曲名> — 谱面预览图（先选曲目再选难度）\n"
     "/bm曲池 或 /bmn10 — 查看 N10 固定曲池（22 首）\n"
     "/bm皮肤 或 /bmskin — 切换谱面预览的音符皮肤\n"
@@ -1923,8 +1924,19 @@ _connect_games: dict[tuple[str, str], tuple[asyncio.Future, float, bool] | None]
 async def handle_connect(
     bot: Bot, event: MessageEvent, cmd: tuple[str, ...] = Command(), arg: Message = CommandArg()
 ) -> None:
-    one = cmd == ("bm连单谱",) or arg.extract_plain_text().strip().lower() == "one"
-    seconds = 30 if one else 60
+    args = arg.extract_plain_text().upper().split()
+    one = cmd == ("bm连单谱",)
+    if args[:1] == ["ONE"]:
+        one = True
+        args = args[1:]
+    if one:
+        args = args[:1]
+    if len(args) > 2 or any(d not in ALL_DIFFS for d in args):
+        await bm_connect.finish("用法：/bmconnect [题面难度] [选项难度] 或 /bmconnect one [难度]。"
+                                + "可选难度：" + "、".join(ALL_DIFFS))
+    if len(args) == 2 and args[0] == args[1]:
+        await bm_connect.finish("题面和选项需要不同难度，请更换其中一个。")
+    seconds = 60
     prompt = (
         "连单谱 · 请按原谱从早到晚的顺序，依次回复四段的编号（如 3142）"
         if one else "哪一列与最左边的题目是同一首歌的不同难度？请回复 1、2 或 3"
@@ -1935,7 +1947,11 @@ async def handle_connect(
     _connect_games[key] = None
     try:
         try:
-            board, answer, labels = await asyncio.to_thread(render_connect_one if one else render_connect)
+            board, answer, labels = await asyncio.to_thread(
+                render_connect_one if one else render_connect, *args
+            )
+        except ConnectUnavailable as exc:
+            await bm_connect.finish(str(exc))
         except Exception:
             logger.exception("猜猜谱出题失败")
             await bm_connect.finish("谱面生成失败，请稍后再试。")
