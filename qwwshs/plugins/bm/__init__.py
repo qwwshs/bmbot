@@ -589,7 +589,7 @@ _HELP_TEXT = (
     "   13 表示 13.0~13.5，13+ 表示 13.6~13.9，13.4 表示精确 13.4\n"
     "   末尾加 score 启用成绩渲染模式（需绑定存档）\n"
     "/bm随机 或 /bmrandom <定数1> [定数2] [难度...] — 在定数区间内随机挑一首曲目\n"
-    "/bm猜猜谱 或 /bmconnect — 30 秒内回复 1、2、3，找出同曲不同难度的谱面\n"
+    "/bm猜猜谱 或 /bmconnect — 60 秒内回复 1、2、3，找出同曲不同难度的谱面\n"
     "/bm谱面 或 /bmchart <曲名> — 谱面预览图（先选曲目再选难度）\n"
     "/bm曲池 或 /bmn10 — 查看 N10 固定曲池（22 首）\n"
     "/bm皮肤 或 /bmskin — 切换谱面预览的音符皮肤\n"
@@ -1925,20 +1925,20 @@ async def handle_connect(bot: Bot, event: MessageEvent) -> None:
     _connect_games[key] = None
     try:
         try:
-            clue, board, answer, labels = await asyncio.to_thread(render_connect)
+            board, answer, labels = await asyncio.to_thread(render_connect)
         except Exception:
             logger.exception("猜猜谱出题失败")
             await bm_connect.finish("谱面生成失败，请稍后再试。")
-        await bm_connect.send("猜猜谱 · 记住这段谱面" + MessageSegment.image(clue))
         await bm_connect.send(
-            "哪一列是同一首歌的另一难度？请发起人在 30 秒内回复 1、2 或 3。"
-            + MessageSegment.image(board)
+            "哪一列与最左边的题目是同一首歌的不同难度？请在 60 秒内回复 1、2 或 3。\n"
+            + MessageSegment.image(board),
+            at_sender=True,
         )
         loop = asyncio.get_running_loop()
         reply = loop.create_future()
-        _connect_games[key] = (reply, loop.time() + 30)
+        _connect_games[key] = (reply, loop.time() + 60)
         try:
-            pick = await asyncio.wait_for(reply, 30)
+            pick = await asyncio.wait_for(reply, 60)
             result = "答对了！" if pick == answer else f"你选了 {pick}，答错了。"
         except asyncio.TimeoutError:
             result = "时间到！"

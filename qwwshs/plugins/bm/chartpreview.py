@@ -1270,8 +1270,8 @@ def _snippet(chart: ChartData, index: int) -> Image.Image:
                            _TITLE_HEIGHT + _COLUMN_HEIGHT))
 
 
-def render_connect() -> tuple[bytes, bytes, int, list[tuple[str, str]]]:
-    """返回题图、选项图、正确序号和题面及三个选项的曲名难度。"""
+def render_connect() -> tuple[bytes, int, list[tuple[str, str]]]:
+    """返回四列合图、正确序号和题面及三个选项的曲名难度。"""
     songs = [name for name in get_song_constants() if not is_removed_song(name)]
     random.shuffle(songs)
     choices = []
@@ -1301,7 +1301,7 @@ def render_connect() -> tuple[bytes, bytes, int, list[tuple[str, str]]]:
         index = random.choice(sorted(active))
         if not choices:
             question = (song, charts[0][0])
-            clue = _png(_snippet(charts[0][1], index))
+            clue = _snippet(charts[0][1], index)
         diff, chart, _ = charts[-1]
         choices.append((song, diff, _snippet(chart, index)))
         if len(choices) == 3:
@@ -1311,18 +1311,18 @@ def render_connect() -> tuple[bytes, bytes, int, list[tuple[str, str]]]:
 
     random.shuffle(choices)
     gap = 8
-    board = Image.new("RGB", (3 * _COLUMN_WIDTH + 2 * gap, _COLUMN_HEIGHT + 88), "white")
+    board = Image.new("RGB", (4 * _COLUMN_WIDTH + 3 * gap, _COLUMN_HEIGHT + 88), "white")
     draw = ImageDraw.Draw(board)
-    labels = [question]
-    for i, (song, diff, snippet) in enumerate(choices):
+    labels = []
+    for i, (song, diff, snippet) in enumerate([(*question, clue), *choices]):
         x = i * (_COLUMN_WIDTH + gap)
         board.paste(snippet, (x, 0))
-        draw.text((x + _COLUMN_WIDTH // 2, _COLUMN_HEIGHT + 44), str(i + 1),
+        draw.text((x + _COLUMN_WIDTH // 2, _COLUMN_HEIGHT + 44), str(i) if i else "题目",
                   font=_font(56, bold=True), fill="#19263b", anchor="mm")
         labels.append((song, diff))
-        if song == question[0]:
-            answer = i + 1
-    return clue, _png(board), answer, labels
+        if i and song == question[0]:
+            answer = i
+    return _png(board), answer, labels
 
 
 def _draw_title(
