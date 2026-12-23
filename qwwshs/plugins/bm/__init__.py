@@ -30,7 +30,7 @@ from nonebot.adapters.onebot.v11 import (
 )
 from nonebot.log import logger
 from nonebot.matcher import Matcher
-from nonebot.params import CommandArg
+from nonebot.params import Command, CommandArg
 from nonebot.plugin import PluginMetadata
 from pydantic import BaseModel
 
@@ -55,6 +55,7 @@ from .chartpreview import (
     parse_chart,
     render_chart_preview,
     render_connect,
+    render_connect_one,
 )
 from .constants import DATA_DIR, ConstantsError, get_song_constants
 from .decrypt import (
@@ -531,7 +532,7 @@ bm_charter_remove = on_command("bmremoverelatedcharter", aliases={"bm解除关�
 bm_charter_list = on_command("bmrelatedcharterlist", aliases={"bm谱师关联列表"}, priority=5, block=True)
 bm_charter_unset = on_command("bmremovetheprimitivecharter", aliases={"bm移除基元谱师"}, priority=5, block=True)
 bm_chart = on_command("bmchartlist", aliases={"bm定数表"}, priority=5, block=True)
-bm_connect = on_command("bmconnect", aliases={"bm猜猜谱"}, priority=5, block=True)
+bm_connect = on_command("bmconnect", aliases={"bm猜猜谱", "bm连单谱"}, priority=5, block=True)
 bm_connect_pick = on_message(priority=6, block=False)
 bm_chart_preview = on_command("bmchart", aliases={"bm谱面"}, priority=5, block=True)
 bm_skin = on_command("bmskin", aliases={"bm皮肤"}, priority=5, block=True)
@@ -590,6 +591,7 @@ _HELP_TEXT = (
     "   末尾加 score 启用成绩渲染模式（需绑定存档）\n"
     "/bm随机 或 /bmrandom <定数1> [定数2] [难度...] — 在定数区间内随机挑一首曲目\n"
     "/bm猜猜谱 或 /bmconnect — 60 秒内回复 1、2、3，找出同曲不同难度的谱面\n"
+    "/bm连单谱 或 /bmconnect one — 30 秒内按原谱顺序回复四段编号，如 3142\n"
     "/bm谱面 或 /bmchart <曲名> — 谱面预览图（先选曲目再选难度）\n"
     "/bm曲池 或 /bmn10 — 查看 N10 固定曲池（22 首）\n"
     "/bm皮肤 或 /bmskin — 切换谱面预览的音符皮肤\n"
@@ -1914,32 +1916,40 @@ async def _handle_chart_impl(event: MessageEvent, arg: Message) -> None:
 
 
 # OneBot 的群聊 session_id 同时包含群号和用户号。
-_connect_games: dict[tuple[str, str], tuple[asyncio.Future, float] | None] = {}
+_connect_games: dict[tuple[str, str], tuple[asyncio.Future, float, bool] | None] = {}
 
 
 @bm_connect.handle()
-async def handle_connect(bot: Bot, event: MessageEvent) -> None:
+async def handle_connect(
+    bot: Bot, event: MessageEvent, cmd: tuple[str, ...] = Command(), arg: Message = CommandArg()
+) -> None:
+    one = cmd == ("bm连单谱",) or arg.extract_plain_text().strip().lower() == "one"
+    seconds = 30 if one else 60
+    prompt = (
+        "连单谱 · 请按原谱从早到晚的顺序，依次回复四段的编号（如 3142）"
+        if one else "哪一列与最左边的题目是同一首歌的不同难度？请回复 1、2 或 3"
+    )
     key = (bot.self_id, event.get_session_id())
     if key in _connect_games:
         await bm_connect.finish("你已有一局猜猜谱正在进行。")
     _connect_games[key] = None
     try:
         try:
-            board, answer, labels = await asyncio.to_thread(render_connect)
+            board, answer, labels = await asyncio.to_thread(render_connect_one if one else render_connect)
         except Exception:
             logger.exception("猜猜谱出题失败")
             await bm_connect.finish("谱面生成失败，请稍后再试。")
         await bm_connect.send(
-            "哪一列与最左边的题目是同一首歌的不同难度？请在 60 秒内回复 1、2 或 3。\n"
+            f"{prompt}，限时 {seconds} 秒。\n"
             + MessageSegment.image(board),
             at_sender=True,
         )
         loop = asyncio.get_running_loop()
         reply = loop.create_future()
-        _connect_games[key] = (reply, loop.time() + 60)
+        _connect_games[key] = (reply, loop.time() + seconds, one)
         try:
-            pick = await asyncio.wait_for(reply, 60)
-            result = "答对了！" if pick == answer else f"你选了 {pick}，答错了。"
+            pick = await asyncio.wait_for(reply, seconds)
+            result = "答对了！" if pick == str(answer) else f"你选了 {pick}，答错了。"
         except asyncio.TimeoutError:
             result = "时间到！"
         lines = [f"{result}正确答案是 {answer}。"]
@@ -1955,11 +1965,17 @@ async def handle_connect_pick(bot: Bot, event: MessageEvent, matcher: Matcher) -
     game = _connect_games.get((bot.self_id, event.get_session_id()))
     if not game:
         return
-    reply, deadline = game
+    reply, deadline, one = game
     value = str(event.get_message()).strip()
-    if value in ("1", "2", "3") and not reply.done() and asyncio.get_running_loop().time() < deadline:
+    if one:
+        value = "".join(value.split())
+        if len(value) != 4 or sorted(value) != list("1234"):
+            return
+    elif value not in ("1", "2", "3"):
+        return
+    if not reply.done() and asyncio.get_running_loop().time() < deadline:
         matcher.stop_propagation()
-        reply.set_result(int(value))
+        reply.set_result(value)
 
 
 @bm_chart_preview.handle()

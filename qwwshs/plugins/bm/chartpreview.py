@@ -1257,17 +1257,69 @@ def _active_columns(chart: ChartData) -> set[int]:
     return {_note_col(n.points[0][0], count) for n in chart.notes if n.points}
 
 
-def _snippet(chart: ChartData, index: int) -> Image.Image:
+def _snippet_skin(chart: ChartData) -> str:
     # Berry 视为未指定，每个片段独立抽取。
     skin = chart.note_skin
     if not skin or skin == "Berry":
         skin = random.choice(tuple(SKIN_SETS))
     elif skin not in SKIN_SETS:
         skin = DEFAULT_SKIN
+    return skin
+
+
+def _crop_column(image: Image.Image, index: int) -> Image.Image:
     left = _EDGE_PAD + index * (_COLUMN_WIDTH + _SEPARATOR_WIDTH)
-    with _chart_image(chart, None, skin) as image:
-        return image.crop((left, _TITLE_HEIGHT, left + _COLUMN_WIDTH,
-                           _TITLE_HEIGHT + _COLUMN_HEIGHT))
+    return image.crop((left, _TITLE_HEIGHT, left + _COLUMN_WIDTH,
+                       _TITLE_HEIGHT + _COLUMN_HEIGHT))
+
+
+def _snippet(chart: ChartData, index: int) -> Image.Image:
+    with _chart_image(chart, None, _snippet_skin(chart)) as image:
+        return _crop_column(image, index)
+
+
+def _connect_board(columns: list[tuple[str, Image.Image]]) -> bytes:
+    gap = 8
+    board = Image.new("RGB", (4 * _COLUMN_WIDTH + 3 * gap, _COLUMN_HEIGHT + 88), "white")
+    draw = ImageDraw.Draw(board)
+    for i, (label, snippet) in enumerate(columns):
+        x = i * (_COLUMN_WIDTH + gap)
+        board.paste(snippet, (x, 0))
+        draw.text((x + _COLUMN_WIDTH // 2, _COLUMN_HEIGHT + 44), label,
+                  font=_font(56, bold=True), fill="#19263b", anchor="mm")
+    return _png(board)
+
+
+def render_connect_one() -> tuple[bytes, str, list[tuple[str, str]]]:
+    """同一张谱面连续四栏，答案为按时间先后读取的显示编号。"""
+    songs = [name for name in get_song_constants() if not is_removed_song(name)]
+    random.shuffle(songs)
+    for song in songs:
+        diffs = available_diffs(song)
+        for diff in random.sample(diffs, len(diffs)):
+            found = _chart_file(song, diff)
+            if not found:
+                continue
+            try:
+                chart = parse_chart(found[0])
+            except (OSError, ValueError):
+                continue
+            active = _active_columns(chart)
+            starts = [i for i in active if all(i + j in active for j in range(1, 4))]
+            if not starts:
+                continue
+            start = random.choice(starts)
+            with _chart_image(chart, None, _snippet_skin(chart)) as image:
+                pieces = [_crop_column(image, start + i) for i in range(4)]
+            if any(piece == prior for i, piece in enumerate(pieces) for prior in pieces[:i]):
+                continue
+            order = list(range(4))
+            while order == list(range(4)):
+                random.shuffle(order)
+            board = _connect_board([(str(i), pieces[idx]) for i, idx in enumerate(order, 1)])
+            answer = "".join(str(order.index(idx) + 1) for idx in range(4))
+            return board, answer, [(song, diff)]
+    raise ValueError("没有可用的连续四栏谱面")
 
 
 def render_connect() -> tuple[bytes, int, list[tuple[str, str]]]:
@@ -1310,19 +1362,14 @@ def render_connect() -> tuple[bytes, int, list[tuple[str, str]]]:
         raise ValueError("可用谱面不足")
 
     random.shuffle(choices)
-    gap = 8
-    board = Image.new("RGB", (4 * _COLUMN_WIDTH + 3 * gap, _COLUMN_HEIGHT + 88), "white")
-    draw = ImageDraw.Draw(board)
-    labels = []
-    for i, (song, diff, snippet) in enumerate([(*question, clue), *choices]):
-        x = i * (_COLUMN_WIDTH + gap)
-        board.paste(snippet, (x, 0))
-        draw.text((x + _COLUMN_WIDTH // 2, _COLUMN_HEIGHT + 44), str(i) if i else "题目",
-                  font=_font(56, bold=True), fill="#19263b", anchor="mm")
+    columns = [("题目", clue)]
+    labels = [question]
+    for i, (song, diff, snippet) in enumerate(choices, 1):
+        columns.append((str(i), snippet))
         labels.append((song, diff))
-        if i and song == question[0]:
+        if song == question[0]:
             answer = i
-    return _png(board), answer, labels
+    return _connect_board(columns), answer, labels
 
 
 def _draw_title(
