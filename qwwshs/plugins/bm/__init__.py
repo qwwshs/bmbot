@@ -536,7 +536,7 @@ bm_charter_list = on_command("bmrelatedcharterlist", aliases={"bm谱师关联列
 bm_charter_unset = on_command("bmremovetheprimitivecharter", aliases={"bm移除基元谱师"}, priority=5, block=True)
 bm_chart = on_command("bmchartlist", aliases={"bm定数表"}, priority=5, block=True)
 bm_connect = on_command("bmconnect", aliases={"bm猜猜谱", "bm连单谱"}, priority=5, block=True)
-bm_winrate = on_command("bmrconnect", aliases={"bm猜猜胜率"}, priority=5, block=True)
+bm_winrate = on_command("bm猜猜胜率", priority=5, block=True)
 bm_connect_pick = on_message(priority=6, block=False)
 bm_chart_preview = on_command("bmchart", aliases={"bm谱面"}, priority=5, block=True)
 bm_skin = on_command("bmskin", aliases={"bm皮肤"}, priority=5, block=True)
@@ -1928,11 +1928,8 @@ _CONNECT_DB = DATA_DIR / "connect.sqlite3"
 
 
 @bm_winrate.handle()
-async def handle_winrate(
-    event: MessageEvent, cmd: tuple[str, ...] = Command(), arg: Message = CommandArg()
-) -> None:
-    expected = "" if cmd == ("bm猜猜胜率",) else "winrate"
-    if arg.extract_plain_text().strip().lower() != expected:
+async def handle_winrate(event: MessageEvent, arg: Message = CommandArg()) -> None:
+    if arg.extract_plain_text().strip():
         await bm_winrate.finish("用法：/bmconnect winrate 或 /bm猜猜胜率")
     await _show_winrate(event, bm_winrate)
 
