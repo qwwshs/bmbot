@@ -15,6 +15,7 @@ import asyncio
 import base64
 import json
 import random
+import sqlite3
 import time
 from pathlib import Path
 
@@ -34,6 +35,7 @@ from nonebot.params import Command, CommandArg
 from nonebot.plugin import PluginMetadata
 from pydantic import BaseModel
 
+from . import connect_winrate
 from .charter import (
     add_primitive,
     add_related,
@@ -534,6 +536,7 @@ bm_charter_list = on_command("bmrelatedcharterlist", aliases={"bm谱师关联列
 bm_charter_unset = on_command("bmremovetheprimitivecharter", aliases={"bm移除基元谱师"}, priority=5, block=True)
 bm_chart = on_command("bmchartlist", aliases={"bm定数表"}, priority=5, block=True)
 bm_connect = on_command("bmconnect", aliases={"bm猜猜谱", "bm连单谱"}, priority=5, block=True)
+bm_winrate = on_command("bmrconnect", aliases={"bm猜猜胜率"}, priority=5, block=True)
 bm_connect_pick = on_message(priority=6, block=False)
 bm_chart_preview = on_command("bmchart", aliases={"bm谱面"}, priority=5, block=True)
 bm_skin = on_command("bmskin", aliases={"bm皮肤"}, priority=5, block=True)
@@ -593,6 +596,7 @@ _HELP_TEXT = (
     "/bm随机 或 /bmrandom <定数1> [定数2] [难度...] — 在定数区间内随机挑一首曲目\n"
     "/bm猜猜谱 或 /bmconnect [题面难度] [选项难度] — 60 秒内回复 1、2 或 3，找出同曲不同难度的谱面\n"
     "/bm连单谱 或 /bmconnect one [难度] — 60 秒内按原谱顺序回复四段编号，如 3142\n"
+    "/bm猜猜胜率 或 /bmrconnect winrate — 按 QQ 号查看本人累计胜率和场次\n"
     "/bm谱面 或 /bmchart <曲名> — 谱面预览图（先选曲目再选难度）\n"
     "/bm曲池 或 /bmn10 — 查看 N10 固定曲池（22 首）\n"
     "/bm皮肤 或 /bmskin — 切换谱面预览的音符皮肤\n"
@@ -1920,6 +1924,26 @@ async def _handle_chart_impl(event: MessageEvent, arg: Message) -> None:
 _connect_games: dict[tuple[str, str], tuple[asyncio.Future, float, bool] | None] = {}
 
 
+_CONNECT_DB = DATA_DIR / "connect.sqlite3"
+
+
+@bm_winrate.handle()
+async def handle_winrate(
+    event: MessageEvent, cmd: tuple[str, ...] = Command(), arg: Message = CommandArg()
+) -> None:
+    expected = "" if cmd == ("bm猜猜胜率",) else "winrate"
+    if arg.extract_plain_text().strip().lower() != expected:
+        await bm_winrate.finish("用法：/bmrconnect winrate 或 /bm猜猜胜率")
+    try:
+        stats = await asyncio.to_thread(
+            connect_winrate.summary, _CONNECT_DB, str(event.user_id)
+        )
+    except (OSError, sqlite3.Error):
+        logger.exception("个人战绩读取失败")
+        await bm_winrate.finish("暂时无法读取战绩，请稍后再试。")
+    await bm_winrate.finish(f"我的累计战绩\n{stats}", at_sender=True)
+
+
 @bm_connect.handle()
 async def handle_connect(
     bot: Bot, event: MessageEvent, cmd: tuple[str, ...] = Command(), arg: Message = CommandArg()
@@ -1963,12 +1987,22 @@ async def handle_connect(
         loop = asyncio.get_running_loop()
         reply = loop.create_future()
         _connect_games[key] = (reply, loop.time() + seconds, one)
+        won = False
         try:
             pick = await asyncio.wait_for(reply, seconds)
-            result = "答对了！" if pick == str(answer) else f"你选了 {pick}，答错了。"
+            won = pick == str(answer)
+            result = "答对了！" if won else f"你选了 {pick}，答错了。"
         except asyncio.TimeoutError:
             result = "时间到！"
         lines = [f"{result}正确答案是 {answer}。"]
+        try:
+            await asyncio.to_thread(
+                connect_winrate.record, _CONNECT_DB, str(event.user_id),
+                one, won,
+            )
+        except (OSError, sqlite3.Error):
+            logger.exception("个人战绩写入失败")
+            lines.append("本局战绩保存失败。")
         for label, (song, diff) in zip(("题面", "1", "2", "3"), labels):
             lines.append(f"{label}  {_display_name(song)}（{diff}）")
         await bm_connect.finish("\n".join(lines), at_sender=True)
