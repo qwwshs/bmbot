@@ -15,6 +15,14 @@ def _open(path: Path):
                 games INTEGER, wins INTEGER, one_games INTEGER, one_wins INTEGER
             )
         """)
+        # 旧库只保存总场次和胜场，无法推断历史连胜。
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS connect_streaks (
+                uid TEXT NOT NULL, one INTEGER NOT NULL,
+                streak INTEGER NOT NULL, best INTEGER NOT NULL,
+                PRIMARY KEY (uid, one)
+            )
+        """)
     except Exception:
         db.close()
         raise
@@ -31,6 +39,13 @@ def record(path: Path, uid: str, one: bool, won: bool):
                 one_games = one_games + excluded.one_games,
                 one_wins = one_wins + excluded.one_wins
         """, (uid, int(not one), int(won and not one), int(one), int(won and one)))
+        db.execute("""
+            INSERT INTO connect_streaks (uid, one, streak, best)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(uid, one) DO UPDATE SET
+                streak = CASE WHEN excluded.streak THEN streak + 1 ELSE 0 END,
+                best = CASE WHEN excluded.streak THEN max(best, streak + 1) ELSE best END
+        """, (uid, int(one), int(won), int(won)))
 
 
 def _stat(games: int, wins: int) -> str:
@@ -42,11 +57,18 @@ def _stat(games: int, wins: int) -> str:
 def summary(path: Path, uid: str) -> str:
     with closing(_open(path)) as db:
         row = db.execute("""
-            SELECT games, wins, one_games, one_wins
-            FROM connect_stats WHERE uid = ?
+            SELECT games, wins, one_games, one_wins,
+                   coalesce(a.streak, 0), coalesce(a.best, 0),
+                   coalesce(b.streak, 0), coalesce(b.best, 0)
+            FROM connect_stats AS s
+            LEFT JOIN connect_streaks AS a ON a.uid = s.uid AND a.one = 0
+            LEFT JOIN connect_streaks AS b ON b.uid = s.uid AND b.one = 1
+            WHERE s.uid = ?
         """, (uid,)).fetchone()
-    games, wins, one_games, one_wins = row or (0, 0, 0, 0)
+    games, wins, one_games, one_wins, streak, best, one_streak, one_best = row or (0,) * 8
     return (
         f"猜猜谱  {_stat(games, wins)}\n"
-        f"连单谱  {_stat(one_games, one_wins)}"
+        f"当前连胜 {streak} 局 · 最高连胜 {best} 局\n\n"
+        f"连单谱  {_stat(one_games, one_wins)}\n"
+        f"当前连胜 {one_streak} 局 · 最高连胜 {one_best} 局"
     )
