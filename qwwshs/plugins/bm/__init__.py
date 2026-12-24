@@ -596,7 +596,7 @@ _HELP_TEXT = (
     "/bm随机 或 /bmrandom <定数1> [定数2] [难度...] — 在定数区间内随机挑一首曲目\n"
     "/bm猜猜谱 或 /bmconnect [题面难度] [选项难度] — 60 秒内回复 1、2 或 3，找出同曲不同难度的谱面\n"
     "/bm连单谱 或 /bmconnect one [难度] — 60 秒内按原谱顺序回复四段编号，如 3142\n"
-    "/bm猜猜胜率 或 /bmrconnect winrate — 按 QQ 号查看本人累计胜率和场次\n"
+    "/bm猜猜胜率 或 /bmconnect winrate — 按 QQ 号查看本人累计胜率和场次\n"
     "/bm谱面 或 /bmchart <曲名> — 谱面预览图（先选曲目再选难度）\n"
     "/bm曲池 或 /bmn10 — 查看 N10 固定曲池（22 首）\n"
     "/bm皮肤 或 /bmskin — 切换谱面预览的音符皮肤\n"
@@ -1933,15 +1933,19 @@ async def handle_winrate(
 ) -> None:
     expected = "" if cmd == ("bm猜猜胜率",) else "winrate"
     if arg.extract_plain_text().strip().lower() != expected:
-        await bm_winrate.finish("用法：/bmrconnect winrate 或 /bm猜猜胜率")
+        await bm_winrate.finish("用法：/bmconnect winrate 或 /bm猜猜胜率")
+    await _show_winrate(event, bm_winrate)
+
+
+async def _show_winrate(event: MessageEvent, matcher: type[Matcher]) -> None:
     try:
         stats = await asyncio.to_thread(
             connect_winrate.summary, _CONNECT_DB, str(event.user_id)
         )
     except (OSError, sqlite3.Error):
         logger.exception("个人战绩读取失败")
-        await bm_winrate.finish("暂时无法读取战绩，请稍后再试。")
-    await bm_winrate.finish(f"我的累计战绩\n{stats}", at_sender=True)
+        await matcher.finish("暂时无法读取战绩，请稍后再试。")
+    await matcher.finish(f"我的累计战绩\n{stats}", at_sender=True)
 
 
 @bm_connect.handle()
@@ -1949,6 +1953,8 @@ async def handle_connect(
     bot: Bot, event: MessageEvent, cmd: tuple[str, ...] = Command(), arg: Message = CommandArg()
 ) -> None:
     args = arg.extract_plain_text().upper().split()
+    if cmd == ("bmconnect",) and args == ["WINRATE"]:
+        return await _show_winrate(event, bm_connect)
     one = cmd == ("bm连单谱",)
     if args[:1] == ["ONE"]:
         one = True
