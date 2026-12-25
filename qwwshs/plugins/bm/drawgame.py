@@ -1,4 +1,4 @@
-"""曲绘九选一和九宫格拼图。"""
+"""看曲绘猜曲名和九宫格拼图。"""
 
 import random
 from io import BytesIO
@@ -64,24 +64,21 @@ def render_draw(songs, sort, *, hard=False):
             name, cover = covers[index]
             parts = _tiles(cover, 4)
             clue = random.choice([p for p in parts if max(ImageStat.Stat(p).stddev) > 8] or parts)
-            options = [img.resize((320, 240), Image.Resampling.LANCZOS) for _, img in covers]
-            answer = str(index + 1)
-            break
+            out = BytesIO()
+            clue.resize((384, 288), Image.Resampling.LANCZOS).save(out, "JPEG", quality=93)
+            return out.getvalue(), str(index + 1), [(song, "") for song, _ in covers]
     else:
         raise ConnectUnavailable("可用曲绘不足，暂时无法出题。")
 
-    offset = 0 if sort else 320
-    cols = (4 if sort else 5) if hard else 3
+    cols = 4 if hard else 3
     width = 16 + cols * 336
-    board = Image.new("RGB", (width, 16 + len(options) // cols * 296 + offset), "#101928")
+    board = Image.new("RGB", (width, 16 + len(options) // cols * 296), "#101928")
     draw = ImageDraw.Draw(board)
     font = _font(30, bold=True)
-    if not sort:
-        board.paste(clue.resize((384, 288), Image.Resampling.LANCZOS), (width // 2 - 192, 16))
     for i, image in enumerate(options):
-        x, y = 16 + i % cols * 336, offset + 16 + i // cols * 296
+        x, y = 16 + i % cols * 336, 16 + i // cols * 296
         board.paste(image, (x, y))
-        draw.text((x + 160, y + 260), symbols[i] if sort else str(i + 1), font=font, fill="white", anchor="mm")
+        draw.text((x + 160, y + 260), symbols[i], font=font, fill="white", anchor="mm")
     out = BytesIO()
     board.save(out, "JPEG", quality=93)
     return out.getvalue(), answer, [(name, "")]

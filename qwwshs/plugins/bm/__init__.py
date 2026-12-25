@@ -629,7 +629,7 @@ _HELP_TEXT = (
     "/bm随机 或 /bmrandom <定数1> [定数2] [难度...] — 在定数区间内随机挑一首曲目\n"
     "/bm猜猜谱 或 /bmgame chart [题面难度] [选项难度] — 60 秒内回复 1、2 或 3，找出同曲不同难度的谱面\n"
     "/bm连单谱 或 /bmgame chart sort [难度] — 60 秒内按原谱顺序回复四段编号，如 3142\n"
-    "/bm猜猜画 或 /bmgame draw — 30 秒内根据 1/16 局部图从九张曲绘中选一张\n"
+    "/bm猜猜画 或 /bmgame draw — 30 秒内根据 1/16 局部图从九个曲名中选出对应歌曲\n"
     "/bm连连画 或 /bmgame draw sort — 60 秒内按从左到右、从上到下的顺序还原九宫格\n"
     "四种玩法末尾可加 hard：猜猜画 20 选 1、连连画染色 12 选 9、猜猜谱 30 秒 9 选 1、连单谱 8 选 4\n"
     "/bm猜猜胜率 或 /bmgame winrate — 按普通和困难模式查看四种玩法的胜率、场次、当前连胜和最高连胜\n"
@@ -1993,7 +1993,7 @@ async def handle_connect(
                   if hard else "连单谱 · 按原谱从早到晚回复四段编号，如 3142")
     elif draw:
         choices = "20" if hard else "9"
-        prompt = f"猜猜画 · 顶部是曲绘的 1/16，请回复对应的曲绘编号（1～{choices}）"
+        prompt = f"猜猜画 · 根据 1/16 曲绘局部，回复对应的曲名编号（1～{choices}）"
     else:
         choices = "9" if hard else "3"
         prompt = f"哪一列与最左边的题目是同一首歌的不同难度？请回复编号（1～{choices}）"
@@ -2017,11 +2017,13 @@ async def handle_connect(
         except Exception:
             logger.exception("游戏出题失败")
             await bm_connect.finish("题图生成失败，请稍后再试。")
-        await bm_connect.send(
-            f"{prompt}，限时 {seconds} 秒。\n"
-            + MessageSegment.image(board),
-            at_sender=True,
-        )
+        question = MessageSegment.text(f"{prompt}，限时 {seconds} 秒。\n") + MessageSegment.image(board)
+        if draw and not sort:
+            titles = [f"{i}. " + " ".join(_display_name(song).splitlines())
+                      for i, (song, _) in enumerate(labels, 1)]
+            question += MessageSegment.text("\n" + "\n".join(titles))
+            labels = [labels[int(answer) - 1]]
+        await bm_connect.send(question, at_sender=True)
         loop = asyncio.get_running_loop()
         reply = loop.create_future()
         _connect_games[key] = (reply, loop.time() + seconds, choices, len(str(answer)) if sort else 0)
