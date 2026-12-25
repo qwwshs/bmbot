@@ -632,7 +632,7 @@ _HELP_TEXT = (
     "/bm猜猜画 或 /bmgame draw — 30 秒内根据 1/16 局部图从九张曲绘中选一张\n"
     "/bm连连画 或 /bmgame draw sort — 60 秒内按从左到右、从上到下的顺序还原九宫格\n"
     "四种玩法末尾可加 hard：猜猜画 20 选 1、连连画染色 12 选 9、猜猜谱 30 秒 9 选 1、连单谱 8 选 4\n"
-    "/bm猜猜胜率 或 /bmgame winrate — 查看四种玩法的胜率、场次、当前连胜和最高连胜\n"
+    "/bm猜猜胜率 或 /bmgame winrate — 按普通和困难模式查看四种玩法的胜率、场次、当前连胜和最高连胜\n"
     "/bm谱面 或 /bmchart <曲名> — 谱面预览图（先选曲目再选难度）\n"
     "/bm曲池 或 /bmn10 — 查看 N10 固定曲池（22 首）\n"
     "/bm皮肤 或 /bmskin — 切换谱面预览的音符皮肤\n"
@@ -2036,7 +2036,7 @@ async def handle_connect(
         try:
             await asyncio.to_thread(
                 connect_winrate.record, _CONNECT_DB, str(event.user_id),
-                sort, won, draw=draw,
+                sort, won, draw=draw, hard=hard,
             )
         except (OSError, sqlite3.Error):
             logger.exception("个人战绩写入失败")

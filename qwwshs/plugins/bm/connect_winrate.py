@@ -29,10 +29,14 @@ def _open(path: Path):
     return db
 
 
-def record(path: Path, uid: str, one: bool, won: bool, *, draw: bool = False):
-    # 原有纯数字 QQ 键保留给谱面，两种曲绘玩法复用同一套计数和连胜逻辑。
-    if draw:
-        uid = f"draw:{uid}"
+def _stats_key(uid: str, draw: bool, hard: bool) -> str:
+    # 普通模式保留原有的 QQ 和 draw:QQ 键，兼容历史战绩。
+    key = f"draw:{uid}" if draw else uid
+    return f"hard:{key}" if hard else key
+
+
+def record(path: Path, uid: str, one: bool, won: bool, *, draw: bool = False, hard: bool = False):
+    uid = _stats_key(uid, draw, hard)
     with closing(_open(path)) as db, db:
         db.execute("""
             INSERT INTO connect_stats (uid, games, wins, one_games, one_wins)
@@ -59,9 +63,12 @@ def _stat(games: int, wins: int) -> str:
 
 def summary(path: Path, uid: str) -> str:
     with closing(_open(path)) as db:
-        charts = _pair_summary(db, uid, "猜猜谱", "连单谱")
-        drawings = _pair_summary(db, f"draw:{uid}", "猜猜画", "连连画")
-        return f"{charts}\n\n{drawings}"
+        sections = []
+        for hard, title in ((False, "普通模式"), (True, "困难模式（hard）")):
+            charts = _pair_summary(db, _stats_key(uid, False, hard), "猜猜谱", "连单谱")
+            drawings = _pair_summary(db, _stats_key(uid, True, hard), "猜猜画", "连连画")
+            sections.append(f"【{title}】\n{charts}\n{drawings}")
+        return "\n\n".join(sections)
 
 
 def _pair_summary(db, uid, guess, sort):
@@ -77,7 +84,7 @@ def _pair_summary(db, uid, guess, sort):
     games, wins, one_games, one_wins, streak, best, one_streak, one_best = row or (0,) * 8
     return (
         f"{guess}  {_stat(games, wins)}\n"
-        f"当前连胜 {streak} 局 · 最高连胜 {best} 局\n\n"
+        f"当前连胜 {streak} 局 · 最高连胜 {best} 局\n"
         f"{sort}  {_stat(one_games, one_wins)}\n"
         f"当前连胜 {one_streak} 局 · 最高连胜 {one_best} 局"
     )
