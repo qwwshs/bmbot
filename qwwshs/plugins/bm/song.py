@@ -208,6 +208,7 @@ def format_song_detail(
     artist = str(entry.get("artist") or "").strip()
     if artist:
         lines.append(f"曲师：{artist}")
+    lines.append(f"画师：{entry.get('illustrator') or '暂无信息'}")
     lines.append("")
     charters = entry.get("charter") or {}
     score_map = {diff: (score, grade) for diff, score, grade in scores}

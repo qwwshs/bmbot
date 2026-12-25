@@ -37,6 +37,7 @@ from pydantic import BaseModel
 
 from . import connect_winrate
 from .charter import (
+    CreditGroups,
     add_primitive,
     add_related,
     all_primitives,
@@ -48,6 +49,7 @@ from .charter import (
     remove_related,
     save_charters,
     search_charters,
+    search_credits,
 )
 from .chartpreview import (
     DEFAULT_SKIN,
@@ -85,6 +87,7 @@ from .render import (
     render_card_new,
     render_chart_table,
     render_help_image,
+    render_cover_list,
     render_list_image,
     render_score_grid,
     chart_table_pages,
@@ -142,7 +145,7 @@ _SONG_PICK_TTL = 120.0
 _ALIAS_MAX_LEN = 30
 
 # 插件版本：修复/小改动 +0.0.1，新增功能 +0.1
-BM_VERSION = "0.8.2"
+BM_VERSION = "0.9.0"
 
 # QQ 号 -> {data: 解密后的账号 JSON, name: 玩家名, bind_time: 时间戳}
 _bindings: dict[str, dict] = {}
@@ -155,6 +158,7 @@ _chart_pending: dict[_DialogKey, dict] = {}
 _skin_pending: dict[_DialogKey, float] = {}
 _addname_pending: dict[_DialogKey, dict] = {}
 _remove_pending: dict[_DialogKey, dict] = {}
+_art_pending: dict[_DialogKey, dict] = {}
 _charter_pending: dict[_DialogKey, dict] = {}
 _pending_export_revoke: dict[_DialogKey, tuple[int, str]] = {}
 
@@ -169,12 +173,15 @@ async def _begin_dialog() -> None:
     if key in _connect_games:
         await current_matcher.get().finish("请先完成当前猜谱游戏，再开始其他交互。")
     for pending in (_awaiting_file, _song_pending, _chart_pending, _skin_pending,
-                    _addname_pending, _remove_pending, _charter_pending, _pending_export_revoke):
+                    _addname_pending, _remove_pending, _art_pending, _charter_pending, _pending_export_revoke):
         pending.pop(key, None)
 
 
 load_aliases(_ALIASES_PATH)
 load_charters(_CHARTERS_PATH)
+_ILLUSTRATORS_PATH = _DATA_DIR / "illustrators.json"
+_illustrators = CreditGroups()
+_illustrators.load(_ILLUSTRATORS_PATH)
 
 
 def _load_whitelist() -> set[int]:
@@ -529,6 +536,16 @@ bm_bind = on_command("bmbind", aliases={"bm绑定"}, priority=5, block=True)
 bm_export = on_command("bmexport", aliases={"bm导出"}, priority=5, block=True)
 bm_export_revoke = on_message(priority=10, block=False)
 bm_rating = on_command("bmrating", aliases={"bm查分"}, priority=5, block=True)
+_ART_COMMANDS = {
+    "cover": ("bmcover", "bm曲绘"),
+    "works": ("bmillustrator", "bm画师"),
+    "setup": ("bmsetuptheprimitiveillustrator", "bm设置基元画师"),
+    "unset": ("bmremovetheprimitiveillustrator", "bm移除基元画师"),
+    "link": ("bmrelatedillustrator", "bm关联画师"),
+    "unlink": ("bmremoverelatedillustrator", "bm解除关联画师"),
+    "list": ("bmrelatedillustratorlist", "bm画师关联列表"),
+}
+bm_art_pick = on_message(priority=10, block=False)
 bm_song = on_command("bmsong", aliases={"bm查歌"}, priority=5, block=True)
 bm_version = on_command("bmbotversion", aliases={"bm版本"}, priority=5, block=True)
 bm_addname = on_command("bmaddname", aliases={"bm添加别名"}, priority=5, block=True)
@@ -586,12 +603,19 @@ _HELP_TEXT = (
     "/bm导出 或 /bmexport — 导出自己绑定过的存档（游戏可直接导入的 FormalSave.txt）\n"
     "/bm查分 或 /bmrating — 以图片输出你的 Rating 查分\n"
     "/bm查分样式 或 /bmratingstyle — 切换查分样式（新版/旧版）\n"
-    "/bm查歌 或 /bmsong <曲名> — 单曲查询（支持模糊搜索）\n"
+    "/bm查歌 或 /bmsong <曲名> — 单曲查询（含画师，支持模糊搜索）\n"
     "/bm添加别名 或 /bmaddname <别名> — 为歌曲添加自定义别名（白名单）\n"
     "/bm删除别名 或 /bmremovename <别名> — 确认后删除歌曲别名（白名单）\n"
     "/bm别名列表 或 /bmnamelist — 查看全部别名对应关系（白名单）\n"
     "/bm添加白名单 或 /bmaddtowhitelist <QQ> — 添加白名单（超管）\n"
     "/bm移除白名单 或 /bmremovefromwhitelist <QQ> — 移除白名单（超管）\n"
+    "/bm曲绘 或 /bmcover <曲名> — 查看曲绘原图及画师\n"
+    "/bm画师 或 /bmillustrator <画师> — 查看作品，回复序号获取原图\n"
+    "/bm设置基元画师 或 /bmsetuptheprimitiveillustrator <画师>（白名单）\n"
+    "/bm移除基元画师 或 /bmremovetheprimitiveillustrator <画师>（白名单）\n"
+    "/bm关联画师 或 /bmrelatedillustrator <基元画师>（白名单）\n"
+    "/bm解除关联画师 或 /bmremoverelatedillustrator <基元画师>（白名单）\n"
+    "/bm画师关联列表 或 /bmrelatedillustratorlist（白名单）\n"
     "/bm谱师 或 /bmcharter <谱师> — 按谱师查询谱面（回复序号查看歌曲详情）\n"
     "/bm设置基元谱师 或 /bmsetuptheprimitivecharter <谱师> — 设置基元谱师名义（白名单）\n"
     "/bm移除基元谱师 或 /bmremovetheprimitivecharter <谱师> — 移除基元谱师名义（白名单）\n"
@@ -2229,3 +2253,148 @@ async def handle_rating_style(event: MessageEvent) -> None:
     await bm_rating_style.finish(
         f"✅ 已切换为{name}查分样式（下次发送 /bmrating 生效）"
     )
+
+
+# 曲绘查询、画师作品和名义管理
+def _art_wait(action: str, names: list[str], primitive: str = "") -> None:
+    _art_pending[_dialog_key()] = {
+        "action": action, "names": names, "primitive": primitive,
+        "expire": time.monotonic() + _SONG_PICK_TTL,
+    }
+
+
+async def _art_choose(action: str, query: str, primitive: str = "") -> None:
+    matcher = current_matcher.get()
+    if action == "cover":
+        names = search_songs(SONG_CONSTANTS, query)
+        kind = "曲目"
+    else:
+        kind = "画师"
+        if action == "detach":
+            pool = _illustrators.get_related(primitive)
+        elif action in ("link", "unlink", "unset"):
+            pool = _illustrators.all_primitives()
+            kind = "基元画师"
+        else:
+            pool = sorted({e["illustrator"] for e in SONG_CONSTANTS.values() if e.get("illustrator")})
+        names = search_credits(pool, query)
+    if not names:
+        await matcher.finish(f"❌ 未找到与「{query}」相关的{kind}")
+    if len(names) == 1:
+        await _art_apply(action, names[0], primitive)
+        return
+    _art_wait(action, names, primitive)
+    lines = [f"找到 {len(names)} 个相关{kind}，请在 120 秒内回复序号："]
+    lines.extend(f"{i}. {_display_name(n) if action == 'cover' else n}" for i, n in enumerate(names, 1))
+    await matcher.finish(MessageSegment.image(await asyncio.to_thread(render_list_image, "\n".join(lines))))
+
+
+async def _art_apply(action: str, name: str, primitive: str = "") -> None:
+    matcher = current_matcher.get()
+    if action == "cover":
+        entry = SONG_CONSTANTS[name]
+        text = f"{_display_name(name)}\n画师：{entry.get('illustrator') or '暂无信息'}"
+        path = find_cover(name, entry)
+        try:
+            data = await asyncio.to_thread(path.read_bytes) if path else None
+        except OSError:
+            data = None
+        if not data:
+            await matcher.finish(text + "\n暂无可用曲绘")
+        await matcher.finish(MessageSegment.text(text) + MessageSegment.image(data))
+    if action == "works":
+        group = {normalize_n10_name(n) for n in _illustrators.group_of(name)}
+        songs = sorted(
+            (s for s, e in SONG_CONSTANTS.items()
+             if e.get("illustrator") and normalize_n10_name(e["illustrator"]) in group),
+            key=normalize_n10_name,
+        )
+        works = [(_display_name(s), SONG_CONSTANTS[s]["illustrator"], find_cover(s, SONG_CONSTANTS[s]))
+                 for s in songs]
+        image = await asyncio.to_thread(render_cover_list, name, works)
+        _art_wait("cover", songs)
+        await matcher.finish(MessageSegment.image(image))
+    if action in ("link", "unlink"):
+        related = _illustrators.get_related(name)
+        if action == "unlink" and not related:
+            await matcher.finish(f"「{name}」暂无关联名义")
+        _art_wait("attach" if action == "link" else "detach", [], name)
+        prompt = "要关联的画师名义" if action == "link" else "要解除的名义：" + "、".join(related)
+        await matcher.finish(f"基元画师「{name}」\n请在 120 秒内输入{prompt}")
+    if action == "setup":
+        if len(_illustrators.group_of(name)) > 1 and not _illustrators.is_primitive(name):
+            await matcher.finish("请先解除该画师已有的关联，再设置为基元画师")
+        _illustrators.add_primitive(name)
+        result = f"已设置基元画师「{name}」"
+    elif action == "unset":
+        if not _illustrators.remove_primitive(name):
+            await matcher.finish("该基元画师已移除")
+        result = f"已移除基元画师「{name}」及其关联"
+    elif primitive not in _illustrators.all_primitives():
+        await matcher.finish("基元画师已变更，请重新查询")
+        return
+    elif action == "attach":
+        if _illustrators.is_primitive(name):
+            await matcher.finish("基元画师不能作为关联名义")
+        if not _illustrators.add_related(primitive, name):
+            await matcher.finish("该关联已存在")
+        result = f"已关联：{primitive} ← {name}"
+    elif action == "detach":
+        if not _illustrators.remove_related(primitive, name):
+            await matcher.finish("该关联不存在")
+        result = f"已解除关联：{primitive} ← {name}"
+    else:
+        return
+    _illustrators.save(_ILLUSTRATORS_PATH)
+    await matcher.finish("✅ " + result)
+
+
+def _register_art_command(action: str, command: str, alias: str) -> None:
+    matcher = on_command(command, aliases={alias}, priority=5, block=True)
+
+    @matcher.handle()
+    async def handle_art(event: MessageEvent, arg: Message = CommandArg()) -> None:
+        await _begin_dialog()
+        if action not in ("cover", "works") and not _can_manage_alias(event.user_id):
+            await matcher.finish("❌ 你没有权限使用此命令")
+        if action == "list":
+            groups = _illustrators.all_primitives()
+            lines = [f"画师关联列表（共 {len(groups)} 位基元画师）"]
+            lines.extend(f"{n} → {'、'.join(_illustrators.get_related(n)) or '暂无关联'}" for n in groups)
+            await matcher.finish("\n".join(lines))
+        query = arg.extract_plain_text().strip()
+        if not query:
+            kind = "曲名" if action == "cover" else "画师名义"
+            await matcher.finish(f"用法：/{alias} <{kind}>")
+        if not SONG_CONSTANTS:
+            await matcher.finish("❌ 定数表未加载，无法查询")
+        await _art_choose(action, query)
+
+
+for _action, (_command, _alias) in _ART_COMMANDS.items():
+    _register_art_command(_action, _command, _alias)
+
+
+@bm_art_pick.handle()
+async def handle_art_pick(event: MessageEvent) -> None:
+    key = _dialog_key()
+    state = _art_pending.get(key)
+    if not state:
+        return
+    if time.monotonic() > state["expire"]:
+        _art_pending.pop(key, None)
+        return
+    text = event.get_plaintext().strip()
+    action, names = state["action"], state["names"]
+    if action not in ("cover", "works") and not _can_manage_alias(event.user_id):
+        _art_pending.pop(key, None)
+        return
+    if not text or (names and not text.isdecimal()):
+        return
+    if names and (len(text) > 6 or not 1 <= int(text) <= len(names)):
+        await bm_art_pick.finish(f"序号无效，请回复 1-{len(names)}")
+    _art_pending.pop(key, None)
+    if names:
+        await _art_apply(action, names[int(text) - 1], state["primitive"])
+    else:
+        await _art_choose(action, text, state["primitive"])

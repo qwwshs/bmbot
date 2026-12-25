@@ -1806,3 +1806,28 @@ def render_card_new(  # noqa: PLR0913, PLR0915, PLR0917, C901
     buf = io.BytesIO()
     img.save(buf, "PNG")
     return buf.getvalue()
+
+
+def render_cover_list(name: str, works: list[tuple[str, str, Path | None]]) -> bytes:
+    """带原始署名的画师作品清单。"""
+    image = Image.new("RGB", (960, 122 + 112 * len(works)), BG_BOTTOM)
+    draw = ImageDraw.Draw(image)
+    title, label, small = _font(34, bold=True), _font(29), _font(23)
+    draw.text((28, 16), _ellipsize(draw, f"画师 · {name}", title, 900), font=title, fill=TEXT_COLOR)
+    draw.text((28, 66), f"共 {len(works)} 张曲绘    /    120 秒内回复序号查看原图", font=small, fill=ACCENT)
+    for index, (song, credit, path) in enumerate(works, 1):
+        y = 108 + (index - 1) * 112
+        draw.rounded_rectangle((18, y, 942, y + 104), 12, fill=BG_TOP)
+        draw.text((64, y + 52), str(index), font=label, anchor="mm", fill=ACCENT)
+        if path:
+            try:
+                with Image.open(path) as cover:
+                    cover.thumbnail((160, 94))
+                    image.paste(cover, (192 - cover.width // 2, y + 52 - cover.height // 2))
+            except OSError:
+                pass
+        draw.text((292, y + 12), _ellipsize(draw, song, label, 626), font=label, fill=TEXT_COLOR)
+        draw.text((292, y + 58), _ellipsize(draw, credit, small, 626), font=small, fill=ACCENT)
+    buf = io.BytesIO()
+    image.save(buf, "JPEG", quality=92)
+    return buf.getvalue()

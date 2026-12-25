@@ -155,6 +155,7 @@ _EXTRA_COLUMN_GROUPS = (
 _HEADER_MATCHERS = (
     ("title", lambda t: "曲名" in t and "原曲名" not in t),
     ("originalName", lambda t: "原曲名" in t),
+    ("illustrator", lambda t: "画师" in t),
     ("artist", lambda t: "曲师" in t),
     ("RL", lambda t: "REALITY谱面难度" in t),
     ("IL", lambda t: "ILLUSION谱面难度" in t),
@@ -292,6 +293,7 @@ def _parse_entry(
         "DM": None,
         "FL": None,
         "aliases": [],
+        "illustrator": str(at("illustrator") or "").strip() if "illustrator" in indices else "",
         "artist": str(at("artist") or "").strip() if "artist" in indices else "",
         "originalName": original_name,
         # 谱师：难度 -> 谱师名义（仅非空；合作名义保留原文如 A&B&C）
