@@ -57,9 +57,12 @@ def _clip(path, duration, seconds, effect):
     for _ in range(4):
         start = random.uniform(2, duration - seconds - 2)
         raw = _ffmpeg("-ss", str(start), "-i", str(path), "-t", str(seconds),
-                      "-af", effect, "-ac", "1", "-ar", str(RATE), "-f", "s16le")
+                      "-af", "anull" if effect == "areverse" else effect, "-ac", "1", "-ar", str(RATE), "-f", "s16le")
         samples = array("h", raw)
         if len(samples) >= RATE * seconds * .99 and sum(map(abs, samples)) > 150 * len(samples):
+            if effect == "areverse":
+                samples.reverse()
+                return samples.tobytes()
             return raw
     raise SongUnavailable("片段过于安静，请重新开局。")
 
