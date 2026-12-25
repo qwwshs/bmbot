@@ -3,7 +3,7 @@
 import random
 from io import BytesIO
 
-from PIL import Image, ImageDraw, ImageStat
+from PIL import Image, ImageDraw, ImageFilter, ImageStat
 
 from .chartpreview import ConnectUnavailable
 from .render import _font
@@ -16,6 +16,16 @@ def _tiles(image, n):
         image.crop((x*w//n, y*h//n, (x+1)*w//n, (y+1)*h//n))
         for y in range(n) for x in range(n)
     ]
+
+
+def _hard_effect(clue):
+    effect = random.choice(("blur", "mask", "both"))
+    if effect in ("blur", "both"):
+        clue = clue.filter(ImageFilter.GaussianBlur(random.uniform(0.6, 1.6)))
+    if effect in ("mask", "both"):
+        color = random.choice(((255, 0, 0), (0, 255, 0), (0, 0, 255)))
+        clue = Image.blend(clue, Image.new("RGB", clue.size, color), random.uniform(0.2, 0.45))
+    return clue
 
 
 def render_draw(songs, sort, *, hard=False):
@@ -62,8 +72,10 @@ def render_draw(songs, sort, *, hard=False):
         else:
             index = random.randrange(count)
             name, cover = covers[index]
-            parts = _tiles(cover, 4)
+            parts = _tiles(cover, 8 if hard else 4)
             clue = random.choice([p for p in parts if max(ImageStat.Stat(p).stddev) > 8] or parts)
+            if hard:
+                clue = _hard_effect(clue)
             out = BytesIO()
             clue.resize((384, 288), Image.Resampling.LANCZOS).save(out, "JPEG", quality=93)
             return out.getvalue(), str(index + 1), [(song, "") for song, _ in covers]
