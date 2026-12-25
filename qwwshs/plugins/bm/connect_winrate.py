@@ -29,7 +29,10 @@ def _open(path: Path):
     return db
 
 
-def record(path: Path, uid: str, one: bool, won: bool):
+def record(path: Path, uid: str, one: bool, won: bool, *, draw: bool = False):
+    # 原有纯数字 QQ 键保留给谱面，两种曲绘玩法复用同一套计数和连胜逻辑。
+    if draw:
+        uid = f"draw:{uid}"
     with closing(_open(path)) as db, db:
         db.execute("""
             INSERT INTO connect_stats (uid, games, wins, one_games, one_wins)
@@ -56,7 +59,13 @@ def _stat(games: int, wins: int) -> str:
 
 def summary(path: Path, uid: str) -> str:
     with closing(_open(path)) as db:
-        row = db.execute("""
+        charts = _pair_summary(db, uid, "猜猜谱", "连单谱")
+        drawings = _pair_summary(db, f"draw:{uid}", "猜猜画", "连连画")
+        return f"{charts}\n\n{drawings}"
+
+
+def _pair_summary(db, uid, guess, sort):
+    row = db.execute("""
             SELECT games, wins, one_games, one_wins,
                    coalesce(a.streak, 0), coalesce(a.best, 0),
                    coalesce(b.streak, 0), coalesce(b.best, 0)
@@ -67,8 +76,8 @@ def summary(path: Path, uid: str) -> str:
         """, (uid,)).fetchone()
     games, wins, one_games, one_wins, streak, best, one_streak, one_best = row or (0,) * 8
     return (
-        f"猜猜谱  {_stat(games, wins)}\n"
+        f"{guess}  {_stat(games, wins)}\n"
         f"当前连胜 {streak} 局 · 最高连胜 {best} 局\n\n"
-        f"连单谱  {_stat(one_games, one_wins)}\n"
+        f"{sort}  {_stat(one_games, one_wins)}\n"
         f"当前连胜 {one_streak} 局 · 最高连胜 {one_best} 局"
     )

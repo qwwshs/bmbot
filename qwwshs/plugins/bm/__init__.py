@@ -36,6 +36,7 @@ from nonebot.plugin import PluginMetadata
 from pydantic import BaseModel
 
 from . import connect_winrate
+from .drawgame import render_draw
 from .charter import (
     CreditGroups,
     add_primitive,
@@ -171,7 +172,7 @@ def _dialog_key() -> _DialogKey:
 async def _begin_dialog() -> None:
     key = _dialog_key()
     if key in _connect_games:
-        await current_matcher.get().finish("请先完成当前猜谱游戏，再开始其他交互。")
+        await current_matcher.get().finish("请先完成当前游戏，再开始其他交互。")
     for pending in (_awaiting_file, _song_pending, _chart_pending, _skin_pending,
                     _addname_pending, _remove_pending, _art_pending, _charter_pending, _pending_export_revoke):
         pending.pop(key, None)
@@ -560,7 +561,7 @@ bm_charter_remove = on_command("bmremoverelatedcharter", aliases={"bm解除关�
 bm_charter_list = on_command("bmrelatedcharterlist", aliases={"bm谱师关联列表"}, priority=5, block=True)
 bm_charter_unset = on_command("bmremovetheprimitivecharter", aliases={"bm移除基元谱师"}, priority=5, block=True)
 bm_chart = on_command("bmchartlist", aliases={"bm定数表"}, priority=5, block=True)
-bm_connect = on_command("bmconnect", aliases={"bm猜猜谱", "bm连单谱"}, priority=5, block=True)
+bm_connect = on_command("bmgame", aliases={"bm猜猜谱", "bm连单谱", "bm猜猜画", "bm连连画"}, priority=5, block=True)
 bm_winrate = on_command("bm猜猜胜率", priority=5, block=True)
 bm_connect_pick = on_message(priority=6, block=False)
 bm_chart_preview = on_command("bmchart", aliases={"bm谱面"}, priority=5, block=True)
@@ -626,9 +627,11 @@ _HELP_TEXT = (
     "   13 表示 13.0~13.5，13+ 表示 13.6~13.9，13.4 表示精确 13.4\n"
     "   末尾加 score 启用成绩渲染模式（需绑定存档）\n"
     "/bm随机 或 /bmrandom <定数1> [定数2] [难度...] — 在定数区间内随机挑一首曲目\n"
-    "/bm猜猜谱 或 /bmconnect [题面难度] [选项难度] — 60 秒内回复 1、2 或 3，找出同曲不同难度的谱面\n"
-    "/bm连单谱 或 /bmconnect one [难度] — 60 秒内按原谱顺序回复四段编号，如 3142\n"
-    "/bm猜猜胜率 或 /bmconnect winrate — 查看两种玩法的胜率、场次、当前连胜和最高连胜\n"
+    "/bm猜猜谱 或 /bmgame chart [题面难度] [选项难度] — 60 秒内回复 1、2 或 3，找出同曲不同难度的谱面\n"
+    "/bm连单谱 或 /bmgame chart sort [难度] — 60 秒内按原谱顺序回复四段编号，如 3142\n"
+    "/bm猜猜画 或 /bmgame draw — 30 秒内根据 1/16 局部图从九张曲绘中选一张\n"
+    "/bm连连画 或 /bmgame draw sort — 60 秒内按从左到右、从上到下的顺序还原九宫格\n"
+    "/bm猜猜胜率 或 /bmgame winrate — 查看四种玩法的胜率、场次、当前连胜和最高连胜\n"
     "/bm谱面 或 /bmchart <曲名> — 谱面预览图（先选曲目再选难度）\n"
     "/bm曲池 或 /bmn10 — 查看 N10 固定曲池（22 首）\n"
     "/bm皮肤 或 /bmskin — 切换谱面预览的音符皮肤\n"
@@ -1924,7 +1927,7 @@ async def _handle_chart_impl(event: MessageEvent, arg: Message) -> None:
 
 
 # OneBot 的群聊 session_id 同时包含群号和用户号。
-_connect_games: dict[_DialogKey, tuple[asyncio.Future, float, bool] | None] = {}
+_connect_games: dict[_DialogKey, tuple[asyncio.Future, float, str, bool] | None] = {}
 
 
 _CONNECT_DB = DATA_DIR / "connect.sqlite3"
@@ -1933,7 +1936,7 @@ _CONNECT_DB = DATA_DIR / "connect.sqlite3"
 @bm_winrate.handle()
 async def handle_winrate(event: MessageEvent, arg: Message = CommandArg()) -> None:
     if arg.extract_plain_text().strip():
-        await bm_winrate.finish("用法：/bmconnect winrate 或 /bm猜猜胜率")
+        await bm_winrate.finish("用法：/bmgame winrate 或 /bm猜猜胜率")
     await _show_winrate(event, bm_winrate)
 
 
@@ -1953,39 +1956,54 @@ async def handle_connect(
     bot: Bot, event: MessageEvent, cmd: tuple[str, ...] = Command(), arg: Message = CommandArg()
 ) -> None:
     args = arg.extract_plain_text().upper().split()
-    if cmd == ("bmconnect",) and args == ["WINRATE"]:
+    aliases = {
+        "bm猜猜谱": ["CHART"], "bm连单谱": ["CHART", "SORT"],
+        "bm猜猜画": ["DRAW"], "bm连连画": ["DRAW", "SORT"],
+    }
+    args = aliases.get(cmd[0], []) + args
+    if args == ["WINRATE"]:
         return await _show_winrate(event, bm_connect)
-    one = cmd == ("bm连单谱",)
-    if args[:1] == ["ONE"]:
-        one = True
-        args = args[1:]
-    if one:
-        args = args[:1]
-    if len(args) > 2 or any(d not in ALL_DIFFS for d in args):
-        await bm_connect.finish("用法：/bmconnect [题面难度] [选项难度] 或 /bmconnect one [难度]。"
-                                + "可选难度：" + "、".join(ALL_DIFFS))
+    kind = args.pop(0) if args else ""
+    sort = args[:1] == ["SORT"]
+    if sort:
+        args.pop(0)
+    draw = kind == "DRAW"
+    if (kind not in ("DRAW", "CHART") or (draw and args)
+            or len(args) > (1 if sort else 2) or any(d not in ALL_DIFFS for d in args)):
+        await bm_connect.finish(
+            "/bmgame chart [题面难度] [选项难度] · 猜猜谱\n"
+            "/bmgame chart sort [难度] · 连单谱\n"
+            "/bmgame draw · 猜猜画\n/bmgame draw sort · 连连画\n"
+            "/bmgame winrate · 个人战绩\n可选难度：" + "、".join(ALL_DIFFS))
     if len(args) == 2 and args[0] == args[1]:
         await bm_connect.finish("题面和选项需要不同难度，请更换其中一个。")
-    seconds = 60
-    prompt = (
-        "连单谱 · 请按原谱从早到晚的顺序，依次回复四段的编号（如 3142）"
-        if one else "哪一列与最左边的题目是同一首歌的不同难度？请回复 1、2 或 3"
-    )
+    seconds = 30 if draw and not sort else 60
+    if draw:
+        choices = "123456789"
+        prompt = ("连连画 · 按原图从左到右、从上到下回复九块编号，如 381649725"
+                  if sort else "猜猜画 · 顶部是曲绘的 1/16，请回复对应的曲绘编号（1～9）")
+    else:
+        choices = "1234" if sort else "123"
+        prompt = ("连单谱 · 按原谱从早到晚回复四段编号，如 3142"
+                  if sort else "哪一列与最左边的题目是同一首歌的不同难度？请回复 1、2 或 3")
     key = _dialog_key()
     if key in _connect_games:
-        await bm_connect.finish("你已有一局猜猜谱正在进行。")
+        await bm_connect.finish("你已有一局游戏正在进行。")
     await _begin_dialog()
     _connect_games[key] = None
     try:
         try:
-            board, answer, labels = await asyncio.to_thread(
-                render_connect_one if one else render_connect, *args
-            )
+            if draw:
+                board, answer, labels = await asyncio.to_thread(render_draw, SONG_CONSTANTS, sort)
+            else:
+                board, answer, labels = await asyncio.to_thread(
+                    render_connect_one if sort else render_connect, *args
+                )
         except ConnectUnavailable as exc:
             await bm_connect.finish(str(exc))
         except Exception:
-            logger.exception("猜猜谱出题失败")
-            await bm_connect.finish("谱面生成失败，请稍后再试。")
+            logger.exception("游戏出题失败")
+            await bm_connect.finish("题图生成失败，请稍后再试。")
         await bm_connect.send(
             f"{prompt}，限时 {seconds} 秒。\n"
             + MessageSegment.image(board),
@@ -1993,7 +2011,7 @@ async def handle_connect(
         )
         loop = asyncio.get_running_loop()
         reply = loop.create_future()
-        _connect_games[key] = (reply, loop.time() + seconds, one)
+        _connect_games[key] = (reply, loop.time() + seconds, choices, sort)
         won = False
         try:
             pick = await asyncio.wait_for(reply, seconds)
@@ -2005,13 +2023,13 @@ async def handle_connect(
         try:
             await asyncio.to_thread(
                 connect_winrate.record, _CONNECT_DB, str(event.user_id),
-                one, won,
+                sort, won, draw=draw,
             )
         except (OSError, sqlite3.Error):
             logger.exception("个人战绩写入失败")
             lines.append("本局战绩保存失败。")
         for label, (song, diff) in zip(("题面", "1", "2", "3"), labels):
-            lines.append(f"{label}  {_display_name(song)}（{diff}）")
+            lines.append(f"曲名：{_display_name(song)}" if draw else f"{label}  {_display_name(song)}（{diff}）")
         await bm_connect.finish("\n".join(lines), at_sender=True)
     finally:
         _connect_games.pop(key, None)
@@ -2022,14 +2040,15 @@ async def handle_connect_pick(bot: Bot, event: MessageEvent, matcher: Matcher) -
     game = _connect_games.get(_dialog_key())
     if not game:
         return
-    reply, deadline, one = game
+    reply, deadline, choices, sort = game
     value = str(event.get_message()).strip()
-    if one:
-        value = "".join(value.split())
-        if len(value) != 4 or sorted(value) != list("1234"):
+    if not sort:
+        if len(value) != 1 or value not in choices:
             return
-    elif value not in ("1", "2", "3"):
-        return
+    else:
+        value = "".join(value.split())
+        if "".join(sorted(value)) != choices:
+            return
     if not reply.done() and asyncio.get_running_loop().time() < deadline:
         matcher.stop_propagation()
         reply.set_result(value)
