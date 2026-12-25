@@ -53,13 +53,29 @@ def _ffmpeg(*args, data=None):
     ).stdout
 
 
+def _has_enough_sound(samples):
+    """按 100 ms 分窗，至少 80% 有声，连续低音量最多两窗。"""
+    window = RATE // 10
+    audible = quiet_run = 0
+    for offset in range(0, len(samples), window):
+        chunk = samples[offset:offset + window]
+        if sum(map(abs, chunk)) > 150 * len(chunk):
+            audible += len(chunk)
+            quiet_run = 0
+        else:
+            quiet_run += len(chunk)
+            if quiet_run > 2 * window:
+                return False
+    return bool(samples) and audible * 5 >= len(samples) * 4
+
+
 def _clip(path, duration, seconds, effect):
     for _ in range(4):
         start = random.uniform(2, duration - seconds - 2)
         raw = _ffmpeg("-ss", str(start), "-i", str(path), "-t", str(seconds),
                       "-af", "anull" if effect == "areverse" else effect, "-ac", "1", "-ar", str(RATE), "-f", "s16le")
         samples = array("h", raw)
-        if len(samples) >= RATE * seconds * .99 and sum(map(abs, samples)) > 150 * len(samples):
+        if len(samples) >= RATE * seconds * .99 and _has_enough_sound(samples):
             if effect == "areverse":
                 samples.reverse()
                 return samples.tobytes()
