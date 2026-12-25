@@ -30,7 +30,7 @@ from nonebot.adapters.onebot.v11 import (
     MessageSegment,
 )
 from nonebot.log import logger
-from nonebot.matcher import Matcher
+from nonebot.matcher import Matcher, current_event, current_matcher
 from nonebot.params import Command, CommandArg
 from nonebot.plugin import PluginMetadata
 from pydantic import BaseModel
@@ -97,7 +97,6 @@ from .song import (
     format_song_detail,
     get_aliases,
     get_song_scores,
-    has_alias,
     load_aliases,
     remove_alias,
     save_aliases,
@@ -147,23 +146,32 @@ BM_VERSION = "0.8.2"
 
 # QQ 号 -> {data: 解密后的账号 JSON, name: 玩家名, bind_time: 时间戳}
 _bindings: dict[str, dict] = {}
-# QQ 号 -> 等待存档文件绑定的开始时间（monotonic）
-_awaiting_file: dict[str, float] = {}
-# QQ 号 -> {names: 模糊搜索结果, expire: 过期时间}（bmsong 序号选择）
-_song_pending: dict[str, dict] = {}
-# QQ 号 -> {stage: song/diff, names: 曲名列表, song: 已选曲名, diffs: 难度列表,
-#           expire: 过期时间}（bmchart 先选曲再选难度）
-_chart_pending: dict[str, dict] = {}
-# QQ 号 -> 音符皮肤名（/bmskin 切换，缺省 DEFAULT_SKIN；谱面指定皮肤时优先）
+# 账号偏好跨群共享，交互状态按机器人、群（私聊为 None）、用户隔离。
 _chart_skins: dict[str, str] = {}
-# QQ 号 -> 过期时间（bmskin 列表后的序号/皮肤名选择）
-_skin_pending: dict[str, float] = {}
-# QQ 号 -> {alias: 别名, names: 搜索结果, expire: 过期时间}（bmaddname 流程）
-_addname_pending: dict[str, dict] = {}
-# QQ 号 -> {alias: 别名, names: 搜索结果, expire: 过期时间}（bmremovename 流程）
-_remove_pending: dict[str, dict] = {}
-# QQ 号 -> 谱师流程状态（bmcharter / 基元谱师管理，见 handle_charter_pick）
-_charter_pending: dict[str, dict] = {}
+_DialogKey = tuple[int, int | None, int]
+_awaiting_file: dict[_DialogKey, float] = {}
+_song_pending: dict[_DialogKey, dict] = {}
+_chart_pending: dict[_DialogKey, dict] = {}
+_skin_pending: dict[_DialogKey, float] = {}
+_addname_pending: dict[_DialogKey, dict] = {}
+_remove_pending: dict[_DialogKey, dict] = {}
+_charter_pending: dict[_DialogKey, dict] = {}
+_pending_export_revoke: dict[_DialogKey, tuple[int, str]] = {}
+
+
+def _dialog_key() -> _DialogKey:
+    event = current_event.get()
+    return event.self_id, getattr(event, "group_id", None), event.user_id
+
+
+async def _begin_dialog() -> None:
+    key = _dialog_key()
+    if key in _connect_games:
+        await current_matcher.get().finish("请先完成当前猜谱游戏，再开始其他交互。")
+    for pending in (_awaiting_file, _song_pending, _chart_pending, _skin_pending,
+                    _addname_pending, _remove_pending, _charter_pending, _pending_export_revoke):
+        pending.pop(key, None)
+
 
 load_aliases(_ALIASES_PATH)
 load_charters(_CHARTERS_PATH)
@@ -580,7 +588,7 @@ _HELP_TEXT = (
     "/bm查分样式 或 /bmratingstyle — 切换查分样式（新版/旧版）\n"
     "/bm查歌 或 /bmsong <曲名> — 单曲查询（支持模糊搜索）\n"
     "/bm添加别名 或 /bmaddname <别名> — 为歌曲添加自定义别名（白名单）\n"
-    "/bm删除别名 或 /bmremovename <别名> — 删除歌曲别名（白名单）\n"
+    "/bm删除别名 或 /bmremovename <别名> — 确认后删除歌曲别名（白名单）\n"
     "/bm别名列表 或 /bmnamelist — 查看全部别名对应关系（白名单）\n"
     "/bm添加白名单 或 /bmaddtowhitelist <QQ> — 添加白名单（超管）\n"
     "/bm移除白名单 或 /bmremovefromwhitelist <QQ> — 移除白名单（超管）\n"
@@ -614,8 +622,8 @@ async def handle_help() -> None:
 
 @bm_bind.handle()
 async def handle_bind(event: MessageEvent) -> None:
-    qq = str(event.user_id)
-    _awaiting_file[qq] = time.monotonic()
+    await _begin_dialog()
+    _awaiting_file[_dialog_key()] = time.monotonic()
     await bm_bind.finish(
         "📄 请导出存档并发送 txt 文件（5 分钟内有效），任选一种方法：\n"
         "① 安卓通用：/bmbind → 文件管理 → Android → data →\n"
@@ -633,12 +641,14 @@ async def handle_bind(event: MessageEvent) -> None:
 @bm_export_revoke.handle()
 async def handle_export_revoke(bot: Bot, event: MessageEvent) -> None:
     """导出文件后 60 秒内回复 1：立即撤回（删除群文件）。"""
-    qq = str(event.user_id)
-    if qq not in _pending_export_revoke:
+    key = _dialog_key()
+    if str(event.get_message()).strip() != "1":
         return
-    if event.message.extract_plain_text().strip() != "1":
+    pending = _pending_export_revoke.pop(key, None)
+    if pending is None:
         return
-    if await _revoke_export_file(bot, qq):
+    _scheduled_exports.discard(pending)
+    if await _revoke_export_file(bot, pending):
         await bm_export_revoke.send("✅ 已撤回导出文件")
     else:
         await bm_export_revoke.send("⚠️ 撤回失败，请手动删除群文件")
@@ -656,9 +666,6 @@ _CONTAINER_EXPORT_DIR = "/app/data/exports"
 _EXPORT_REVOKE_SECONDS = 60
 # 群文件 busid（upload_group_file 上传的群文件固定为 102）
 _GROUP_FILE_BUSID = 102
-# QQ -> (群号, 群文件 file_id)。QQ 协议下 bot 发的文件消息无法撤回，
-# 只能删除群文件存储（实测有效）；私聊无删除 API，不登记
-_pending_export_revoke: dict[str, tuple[int, str]] = {}
 # 自动撤回任务引用（防 GC，完成后自动移除）
 _revoke_tasks: set[asyncio.Task] = set()
 
@@ -699,14 +706,7 @@ async def _remove_export_from_container(qq: str) -> None:
     await proc.communicate()
 
 
-async def _revoke_export_file(bot: Bot, qq: str) -> bool:
-    """撤回导出的文件：删除群文件存储（QQ 协议下文件消息本身不可撤回）。
-
-    返回是否成功；未登记（已撤回/私聊）时视为成功。
-    """
-    pending = _pending_export_revoke.pop(qq, None)
-    if pending is None:
-        return True
+async def _revoke_export_file(bot: Bot, pending: tuple[int, str]) -> bool:
     group_id, file_id = pending
     try:
         await bot.call_api(
@@ -722,12 +722,17 @@ async def _revoke_export_file(bot: Bot, qq: str) -> bool:
     return True
 
 
-async def _auto_revoke_export(bot: Bot, qq: str) -> None:
-    """导出 _EXPORT_REVOKE_SECONDS 秒后自动删除文件（已撤回则跳过）。"""
+async def _auto_revoke_export(bot: Bot, key: _DialogKey, pending: tuple[int, str]) -> None:
+    # 新交互只取消手动回复入口，每份文件仍独立计时。
     await asyncio.sleep(_EXPORT_REVOKE_SECONDS)
-    if qq not in _pending_export_revoke:
-        return
-    await _revoke_export_file(bot, qq)
+    if _pending_export_revoke.get(key) is pending:
+        _pending_export_revoke.pop(key)
+    if pending in _scheduled_exports:
+        _scheduled_exports.discard(pending)
+        await _revoke_export_file(bot, pending)
+
+
+_scheduled_exports: set[tuple[int, str]] = set()
 
 
 @bm_export.handle()
@@ -741,6 +746,7 @@ async def handle_export(
     群聊导出后 _EXPORT_REVOKE_SECONDS 秒内自动删除群文件，期间回复 1
     立即删除；私聊无删除 API，不自动撤回。
     """
+    await _begin_dialog()
     qq = str(event.user_id)
     binding = _bindings.get(qq)
     if binding is None:
@@ -791,10 +797,14 @@ async def handle_export(
         await bm_export.finish(f"❌ 上传存档文件失败：{exc}")
     await _remove_export_from_container(qq)
     if file_id:
-        _pending_export_revoke[qq] = (event.group_id, file_id)
-        task = asyncio.create_task(_auto_revoke_export(bot, qq))
+        key = _dialog_key()
+        pending = (event.group_id, file_id)
+        _scheduled_exports.add(pending)
+        task = asyncio.create_task(_auto_revoke_export(bot, key, pending))
         _revoke_tasks.add(task)
         task.add_done_callback(_revoke_tasks.discard)
+        await _begin_dialog()
+        _pending_export_revoke[key] = pending
         revoke_note = (
             f"文件将在 {_EXPORT_REVOKE_SECONDS} 秒后自动撤回，期间回复 1 可立即撤回"
         )
@@ -811,27 +821,27 @@ async def handle_export(
 async def handle_file_watch(bot: Bot, event: MessageEvent) -> None:
     """监测等待绑定用户的聊天文件（私聊/群聊文件消息）。"""
     qq = str(event.user_id)
-    start = _awaiting_file.get(qq)
+    start = _awaiting_file.get(_dialog_key())
     if start is None:
         return
     now = time.monotonic()
     if now - start > _FILE_WAIT_TTL:
-        _awaiting_file.pop(qq, None)
+        _awaiting_file.pop(_dialog_key(), None)
         await bm_file_watch.send("⏰ 等待文件超时，绑定已取消，请重新发送 /bmbind")
         return
     file_seg = next((seg for seg in event.message if seg.type == "file"), None)
     if file_seg is None:
-        _awaiting_file[qq] = now
+        _awaiting_file[_dialog_key()] = now
         await bm_file_watch.send(
             "📄 等待的是存档 txt 文件，请直接发送文件（不要发文本）"
         )
         return
     name = _file_name(file_seg.data)
     if not _is_txt_name(name):
-        _awaiting_file[qq] = now
+        _awaiting_file[_dialog_key()] = now
         await bm_file_watch.send(f"⚠️ 收到文件 {name!r}，不是 .txt 存档，请重新发送")
         return
-    _awaiting_file.pop(qq, None)
+    _awaiting_file.pop(_dialog_key(), None)
     logger.info(f"绑定文件段: {file_seg.data}")
     result = await _process_file(bot, qq, file_seg.data)
     await bm_file_watch.send(result)
@@ -844,16 +854,18 @@ async def handle_file_watch(bot: Bot, event: MessageEvent) -> None:
 async def handle_group_upload(bot: Bot, event: GroupUploadNoticeEvent) -> None:
     """监测等待绑定用户的群文件上传（部分客户端走群文件通知而非消息）。"""
     qq = str(event.user_id)
-    if qq not in _awaiting_file:
+    start = _awaiting_file.get(_dialog_key())
+    if start is None or time.monotonic() - start > _FILE_WAIT_TTL:
+        _awaiting_file.pop(_dialog_key(), None)
         return
     if not _is_txt_name(event.file.name):
-        _awaiting_file[qq] = time.monotonic()
+        _awaiting_file[_dialog_key()] = time.monotonic()
         await bot.send_group_msg(
             group_id=event.group_id,
             message=f"⚠️ 收到文件 {event.file.name!r}，不是 .txt 存档，请重新发送",
         )
         return
-    _awaiting_file.pop(qq, None)
+    _awaiting_file.pop(_dialog_key(), None)
     try:
         # 适配器未内置 get_group_file_url，经 call_api 调用并取 data.url
         result = await bot.call_api(
@@ -989,6 +1001,7 @@ async def _send_song_detail(matcher: Matcher, qq: str, name: str) -> None:
 
 @bm_song.handle()
 async def handle_song(event: MessageEvent, arg: Message = CommandArg()) -> None:
+    await _begin_dialog()
     qq = str(event.user_id)
     query = arg.extract_plain_text().strip()
     if not query:
@@ -1002,7 +1015,7 @@ async def handle_song(event: MessageEvent, arg: Message = CommandArg()) -> None:
         # 单个命中（精确或唯一模糊）直接返回详情
         await _send_song_detail(bm_song, qq, names[0])
         return
-    _song_pending[qq] = {"names": names, "expire": time.monotonic() + _SONG_PICK_TTL}
+    _song_pending[_dialog_key()] = {"names": names, "expire": time.monotonic() + _SONG_PICK_TTL}
     lines = [f"🔍 找到 {len(names)} 首相关曲目，回复序号查看详情："]
     lines.extend(f"{i + 1}. {_display_name(name)}" for i, name in enumerate(names))
     lines.append(f"（{_SONG_PICK_TTL:.0f} 秒内有效）")
@@ -1025,18 +1038,18 @@ def _display_name(name: str) -> str:
 async def handle_song_pick(event: MessageEvent) -> None:
     """bmsong 模糊搜索结果的选择：接收纯数字序号。"""
     qq = str(event.user_id)
-    state = _song_pending.get(qq)
+    state = _song_pending.get(_dialog_key())
     if state is None:
         return
     if time.monotonic() > state["expire"]:
-        _song_pending.pop(qq, None)
+        _song_pending.pop(_dialog_key(), None)
         return
     text = event.get_plaintext().strip()
     if not text.isdigit():
         return
     index = int(text)
     names = state["names"]
-    _song_pending.pop(qq, None)
+    _song_pending.pop(_dialog_key(), None)
     if index < 1 or index > len(names):
         await bm_song_pick.send(f"❌ 序号无效（1-{len(names)}），请重新 /bmsong 查询")
         return
@@ -1046,7 +1059,7 @@ async def handle_song_pick(event: MessageEvent) -> None:
 @bm_addname.handle()
 async def handle_addname(event: MessageEvent, arg: Message = CommandArg()) -> None:
     """添加歌曲别名：/bmaddname <别名> → 输入原名 → 绑定。"""
-    qq = str(event.user_id)
+    await _begin_dialog()
     if not _can_manage_alias(event.user_id):
         await bm_addname.finish("❌ 你没有权限使用此命令")
     alias = arg.extract_plain_text().strip()
@@ -1054,48 +1067,47 @@ async def handle_addname(event: MessageEvent, arg: Message = CommandArg()) -> No
         await bm_addname.finish("用法：/bmaddname <别名>\n例如：/bmaddname 黑猫")
     if len(alias) > _ALIAS_MAX_LEN:
         await bm_addname.finish(f"❌ 别名过长（最多 {_ALIAS_MAX_LEN} 字）")
-    _addname_pending[qq] = {
+    _addname_pending[_dialog_key()] = {
         "alias": alias,
         "names": [],
         "expire": time.monotonic() + _SONG_PICK_TTL,
     }
     await bm_addname.finish(
-        f"📝 已收到别名「{alias}」\n请输入对应的原曲名（支持模糊搜索）："
+        f"📝 正在添加别名「{alias}」\n请输入对应的原曲名（支持模糊搜索）："
     )
 
 
 @bm_addname_pick.handle()
 async def handle_addname_pick(event: MessageEvent) -> None:
     """bmaddname 流程：接收原名（搜索）或序号（选择结果）。"""
-    qq = str(event.user_id)
-    state = _addname_pending.get(qq)
+    state = _addname_pending.get(_dialog_key())
     if state is None:
         return
     if time.monotonic() > state["expire"]:
-        _addname_pending.pop(qq, None)
+        _addname_pending.pop(_dialog_key(), None)
         return
     text = event.get_plaintext().strip()
     if not text:
         return
     if state["names"]:
-        await _pick_addname_result(qq, state, text)
+        await _pick_addname_result(state, text)
     else:
-        await _search_addname_name(qq, state, text)
+        await _search_addname_name(state, text)
 
 
-async def _search_addname_name(qq: str, state: dict, text: str) -> None:
+async def _search_addname_name(state: dict, text: str) -> None:
     """bmaddname：输入原名 → 搜索曲目。"""
     if not SONG_CONSTANTS:
-        _addname_pending.pop(qq, None)
+        _addname_pending.pop(_dialog_key(), None)
         await bm_addname_pick.send("❌ 定数表未加载，已取消")
         return
     names = search_songs(SONG_CONSTANTS, text)
     if not names:
-        _addname_pending.pop(qq, None)
+        _addname_pending.pop(_dialog_key(), None)
         await bm_addname_pick.send(f"❌ 未找到与「{text}」相关的曲目，已取消")
         return
     if len(names) == 1:
-        _addname_pending.pop(qq, None)
+        _addname_pending.pop(_dialog_key(), None)
         await _finish_addname(bm_addname_pick, state["alias"], names[0])
         return
     state["names"] = names
@@ -1104,13 +1116,13 @@ async def _search_addname_name(qq: str, state: dict, text: str) -> None:
     await bm_addname_pick.send("\n".join(lines))
 
 
-async def _pick_addname_result(qq: str, state: dict, text: str) -> None:
+async def _pick_addname_result(state: dict, text: str) -> None:
     """bmaddname：接收序号选择结果。"""
     if not text.isdigit():
         return
     index = int(text)
     names = state["names"]
-    _addname_pending.pop(qq, None)
+    _addname_pending.pop(_dialog_key(), None)
     if index < 1 or index > len(names):
         await bm_addname_pick.send(
             f"❌ 序号无效（1-{len(names)}），已取消，请重新 /bmaddname"
@@ -1164,83 +1176,47 @@ async def handle_whitelist_remove(
 
 @bm_remove_name.handle()
 async def handle_remove_name(event: MessageEvent, arg: Message = CommandArg()) -> None:
-    """删除歌曲别名：/bmremovename <别名> → 输入原名。"""
+    """删除歌曲别名：/bmremovename <别名> → 确认或取消。"""
     if not _can_manage_alias(event.user_id):
         await bm_remove_name.finish("❌ 你没有权限使用此命令")
-    qq = str(event.user_id)
+    await _begin_dialog()
     alias = arg.extract_plain_text().strip()
     if not alias:
         await bm_remove_name.finish(
             "用法：/bmremovename <别名>\n例如：/bmremovename 黑猫"
         )
-    if not has_alias(alias):
+    name = get_aliases().get(alias)
+    if name is None:
         await bm_remove_name.finish(f"❌ 别名「{alias}」不存在")
-    _remove_pending[qq] = {
-        "alias": alias,
-        "names": [],
-        "expire": time.monotonic() + _SONG_PICK_TTL,
+    _remove_pending[_dialog_key()] = {
+        "alias": alias, "name": name, "expire": time.monotonic() + _SONG_PICK_TTL,
     }
     await bm_remove_name.finish(
-        f"📝 已收到别名「{alias}」\n请输入对应的原曲名（支持模糊搜索）："
+        f"🗑️ 即将删除以下别名：\n{alias} → {_display_name(name)}\n"
+        f"请在 {_SONG_PICK_TTL:.0f} 秒内回复「确认」删除，回复「取消」终止操作。"
     )
 
 
 @bm_remove_pick.handle()
 async def handle_remove_pick(event: MessageEvent) -> None:
-    """bmremovename 流程：输入原名（搜索）或序号（选择结果）。"""
-    qq = str(event.user_id)
-    state = _remove_pending.get(qq)
+    key = _dialog_key()
+    state = _remove_pending.get(key)
     if state is None:
         return
-    if time.monotonic() > state["expire"]:
-        _remove_pending.pop(qq, None)
+    if time.monotonic() >= state["expire"]:
+        _remove_pending.pop(key, None)
         return
-    text = event.get_plaintext().strip()
-    if not text:
+    text = str(event.get_message()).strip()
+    if text not in ("确认", "取消"):
         return
-    if state["names"]:
-        await _pick_remove_result(qq, state, text)
-    else:
-        await _search_remove_name(qq, state, text)
-
-
-async def _search_remove_name(qq: str, state: dict, text: str) -> None:
-    """bmremovename：输入原名 → 搜索曲目。"""
-    if not SONG_CONSTANTS:
-        _remove_pending.pop(qq, None)
-        await bm_remove_pick.send("❌ 定数表未加载，已取消")
+    _remove_pending.pop(key, None)
+    if text == "取消":
+        await bm_remove_pick.send("已取消删除别名。")
         return
-    names = search_songs(SONG_CONSTANTS, text)
-    if not names:
-        _remove_pending.pop(qq, None)
-        await bm_remove_pick.send(f"❌ 未找到与「{text}」相关的曲目，已取消")
+    if not _can_manage_alias(event.user_id):
+        await bm_remove_pick.send("❌ 你没有权限删除别名")
         return
-    if len(names) == 1:
-        _remove_pending.pop(qq, None)
-        await _finish_remove(bm_remove_pick, state["alias"], names[0])
-        return
-    state["names"] = names
-    lines = [f"🔍 找到 {len(names)} 首相关曲目，回复序号确认："]
-    lines.extend(
-        f"{i + 1}. {_display_name(n)} {state['alias']}" for i, n in enumerate(names)
-    )
-    lines.append(f"（{_SONG_PICK_TTL:.0f} 秒内有效）")
-    await bm_remove_pick.send("\n".join(lines))
-
-
-async def _pick_remove_result(qq: str, state: dict, text: str) -> None:
-    """bmremovename：接收序号选择结果。"""
-    if not text.isdigit():
-        return
-    index = int(text)
-    names = state["names"]
-    _remove_pending.pop(qq, None)
-    if index < 1 or index > len(names):
-        await bm_remove_pick.send(
-            f"❌ 序号无效（1-{len(names)}），已取消，请重新 /bmremovename"
-        )
-        return
-    await _finish_remove(bm_remove_pick, state["alias"], names[index - 1])
+    await _finish_remove(bm_remove_pick, state["alias"], state["name"])
 
 
 async def _finish_remove(matcher: Matcher, alias: str, name: str) -> None:
@@ -1366,18 +1342,19 @@ async def _show_charter_charts(matcher: Matcher, qq: str, charter_name: str) -> 
     charts = _charter_entries(charter_name)
     if not charts:
         await matcher.finish(f"❌ 谱师「{charter_name}」暂无谱面记录")
-    _charter_pending[qq] = {
+    _charter_pending[_dialog_key()] = {
         "action": "chart_pick",
         "charter_name": charter_name,
         "charts": charts,
         "expire": time.monotonic() + _SONG_PICK_TTL,
     }
-    await _send_charter_list(matcher, _charter_pending[qq])
+    await _send_charter_list(matcher, _charter_pending[_dialog_key()])
 
 
 @bm_charter.handle()
 async def handle_charter(event: MessageEvent, arg: Message = CommandArg()) -> None:
     """按谱师查询谱面，流程与 bmsong 相同（可回复序号选择）。"""
+    await _begin_dialog()
     qq = str(event.user_id)
     query = arg.extract_plain_text().strip()
     if not query:
@@ -1390,7 +1367,7 @@ async def handle_charter(event: MessageEvent, arg: Message = CommandArg()) -> No
     if len(names) == 1:
         await _show_charter_charts(bm_charter, qq, names[0])
         return
-    _charter_pending[qq] = {
+    _charter_pending[_dialog_key()] = {
         "action": "charter_pick",
         "names": names,
         "expire": time.monotonic() + _SONG_PICK_TTL,
@@ -1407,7 +1384,7 @@ async def handle_charter_setup(
     event: MessageEvent, arg: Message = CommandArg()
 ) -> None:
     """设置基元谱师名义（本名），谱师必须能在定数表中查到。"""
-    qq = str(event.user_id)
+    await _begin_dialog()
     if not _can_manage_alias(event.user_id):
         await bm_charter_setup.finish("❌ 你没有权限使用此命令")
     query = arg.extract_plain_text().strip()
@@ -1422,7 +1399,7 @@ async def handle_charter_setup(
         add_primitive(names[0])
         save_charters(_CHARTERS_PATH)
         await bm_charter_setup.finish(f"✅ 已将「{names[0]}」设为基元谱师名义（本名）")
-    _charter_pending[qq] = {
+    _charter_pending[_dialog_key()] = {
         "action": "setup_pick",
         "names": names,
         "expire": time.monotonic() + _SONG_PICK_TTL,
@@ -1440,7 +1417,7 @@ async def _ask_related_name(matcher: Matcher, qq: str, primitive: str) -> None:
             f"❌ 「{primitive}」还不是基元谱师名义\n"
             "请先用 /bmsetuptheprimitivecharter 设置本名"
         )
-    _charter_pending[qq] = {
+    _charter_pending[_dialog_key()] = {
         "action": "related_name",
         "primitive": primitive,
         "names": [],
@@ -1459,7 +1436,7 @@ async def _ask_remove_name(matcher: Matcher, qq: str, primitive: str) -> None:
             f"❌ 「{primitive}」还不是基元谱师名义\n"
             "请先用 /bmsetuptheprimitivecharter 设置本名"
         )
-    _charter_pending[qq] = {
+    _charter_pending[_dialog_key()] = {
         "action": "remove_name",
         "primitive": primitive,
         "names": [],
@@ -1475,6 +1452,7 @@ async def handle_charter_related(
     event: MessageEvent, arg: Message = CommandArg()
 ) -> None:
     """添加基元谱师名义的马甲/合作名义，流程与 bmaddname 相同。"""
+    await _begin_dialog()
     qq = str(event.user_id)
     if not _can_manage_alias(event.user_id):
         await bm_charter_related.finish("❌ 你没有权限使用此命令")
@@ -1487,7 +1465,7 @@ async def handle_charter_related(
     if not names:
         await bm_charter_related.finish(f"❌ 未在定数表中找到谱师「{query}」")
     if len(names) > 1:
-        _charter_pending[qq] = {
+        _charter_pending[_dialog_key()] = {
             "action": "related_prim_pick",
             "names": names,
             "expire": time.monotonic() + _SONG_PICK_TTL,
@@ -1504,7 +1482,8 @@ async def handle_charter_related(
 async def handle_charter_remove(
     event: MessageEvent, arg: Message = CommandArg()
 ) -> None:
-    """解除基元谱师名义与另一谱师名义的关联，流程与 bmremovename 相同。"""
+    """解除基元谱师名义与另一谱师名义的关联。"""
+    await _begin_dialog()
     qq = str(event.user_id)
     if not _can_manage_alias(event.user_id):
         await bm_charter_remove.finish("❌ 你没有权限使用此命令")
@@ -1517,7 +1496,7 @@ async def handle_charter_remove(
     if not names:
         await bm_charter_remove.finish(f"❌ 未在定数表中找到谱师「{query}」")
     if len(names) > 1:
-        _charter_pending[qq] = {
+        _charter_pending[_dialog_key()] = {
             "action": "remove_prim_pick",
             "names": names,
             "expire": time.monotonic() + _SONG_PICK_TTL,
@@ -1548,7 +1527,7 @@ async def handle_charter_unset(
     event: MessageEvent, arg: Message = CommandArg()
 ) -> None:
     """移除基元谱师名义（本名），连同其关联名义一并解除。"""
-    qq = str(event.user_id)
+    await _begin_dialog()
     if not _can_manage_alias(event.user_id):
         await bm_charter_unset.finish("❌ 你没有权限使用此命令")
     query = arg.extract_plain_text().strip()
@@ -1562,7 +1541,7 @@ async def handle_charter_unset(
     if len(names) == 1:
         await _remove_primitive_and_reply(bm_charter_unset, names[0])
         return
-    _charter_pending[qq] = {
+    _charter_pending[_dialog_key()] = {
         "action": "remove_primitive_pick",
         "names": names,
         "expire": time.monotonic() + _SONG_PICK_TTL,
@@ -1615,7 +1594,7 @@ async def _apply_related_change(primitive: str, related: str, op: str) -> None:
 
 async def _handle_charter_name_input(qq: str, state: dict, text: str) -> None:
     """等待输入谱师名义的阶段：搜索并执行关联/解除关联。"""
-    _charter_pending.pop(qq, None)
+    _charter_pending.pop(_dialog_key(), None)
     names = search_charters(SONG_CONSTANTS, text)
     primitive = state["primitive"]
     if not names:
@@ -1624,7 +1603,7 @@ async def _handle_charter_name_input(qq: str, state: dict, text: str) -> None:
     if len(names) == 1:
         await _apply_related_change(primitive, names[0], state["action"].split("_")[0])
         return
-    _charter_pending[qq] = {
+    _charter_pending[_dialog_key()] = {
         **state,
         "action": f"{state['action']}_pick",
         "names": names,
@@ -1644,7 +1623,7 @@ async def _handle_charter_number_pick(qq: str, state: dict, index: int) -> None:
         if index < 1 or index > len(charts):
             await bm_charter_pick.send(f"❌ 序号无效（1-{len(charts)}）")
             return
-        _charter_pending.pop(qq, None)
+        _charter_pending.pop(_dialog_key(), None)
         song, _diffs = charts[index - 1]
         await _send_song_detail(bm_charter_pick, qq, song)
         return
@@ -1653,7 +1632,7 @@ async def _handle_charter_number_pick(qq: str, state: dict, index: int) -> None:
         await bm_charter_pick.send(f"❌ 序号无效（1-{len(names)}）")
         return
     picked = names[index - 1]
-    _charter_pending.pop(qq, None)
+    _charter_pending.pop(_dialog_key(), None)
     await _apply_charter_pick_action(qq, state, picked)
 
 
@@ -1682,11 +1661,11 @@ async def _apply_charter_pick_action(qq: str, state: dict, picked: str) -> None:
 async def handle_charter_pick(event: MessageEvent) -> None:
     """谱师流程的序号/名义输入选择（含基元谱师管理的多步流程）。"""
     qq = str(event.user_id)
-    state = _charter_pending.get(qq)
+    state = _charter_pending.get(_dialog_key())
     if state is None:
         return
     if time.monotonic() > state["expire"]:
-        _charter_pending.pop(qq, None)
+        _charter_pending.pop(_dialog_key(), None)
         return
     text = event.get_plaintext().strip()
     action = state["action"]
@@ -1921,7 +1900,7 @@ async def _handle_chart_impl(event: MessageEvent, arg: Message) -> None:
 
 
 # OneBot 的群聊 session_id 同时包含群号和用户号。
-_connect_games: dict[tuple[str, str], tuple[asyncio.Future, float, bool] | None] = {}
+_connect_games: dict[_DialogKey, tuple[asyncio.Future, float, bool] | None] = {}
 
 
 _CONNECT_DB = DATA_DIR / "connect.sqlite3"
@@ -1968,9 +1947,10 @@ async def handle_connect(
         "连单谱 · 请按原谱从早到晚的顺序，依次回复四段的编号（如 3142）"
         if one else "哪一列与最左边的题目是同一首歌的不同难度？请回复 1、2 或 3"
     )
-    key = (bot.self_id, event.get_session_id())
+    key = _dialog_key()
     if key in _connect_games:
         await bm_connect.finish("你已有一局猜猜谱正在进行。")
+    await _begin_dialog()
     _connect_games[key] = None
     try:
         try:
@@ -2015,7 +1995,7 @@ async def handle_connect(
 
 @bm_connect_pick.handle()
 async def handle_connect_pick(bot: Bot, event: MessageEvent, matcher: Matcher) -> None:
-    game = _connect_games.get((bot.self_id, event.get_session_id()))
+    game = _connect_games.get(_dialog_key())
     if not game:
         return
     reply, deadline, one = game
@@ -2036,6 +2016,7 @@ async def handle_chart_preview(
     event: MessageEvent, arg: Message = CommandArg()
 ) -> None:
     """生成谱面预览图：先选曲（同 bmsong 检索），再选难度。"""
+    await _begin_dialog()
     qq = str(event.user_id)
     query = arg.extract_plain_text().strip()
     if not query:
@@ -2057,7 +2038,7 @@ async def handle_chart_preview(
     if len(names) == 1:
         await _ask_chart_difficulty(bm_chart_preview, qq, names[0])
         return
-    _chart_pending[qq] = {
+    _chart_pending[_dialog_key()] = {
         "stage": "song",
         "names": names,
         "expire": time.monotonic() + _SONG_PICK_TTL,
@@ -2077,7 +2058,7 @@ async def _ask_chart_difficulty(matcher: Matcher, qq: str, song: str) -> None:
     if len(diffs) == 1:
         await _render_chart_image(matcher, qq, song, diffs[0])
         return
-    _chart_pending[qq] = {
+    _chart_pending[_dialog_key()] = {
         "stage": "diff",
         "song": song,
         "diffs": diffs,
@@ -2122,12 +2103,13 @@ async def _render_chart_image(
 @bm_skin.handle()
 async def handle_skin(event: MessageEvent, arg: Message = CommandArg()) -> None:
     """切换 /bmchart 音符皮肤：/bmskin 查看全部，回复序号或直接发皮肤名切换。"""
+    await _begin_dialog()
     qq = str(event.user_id)
     text = arg.extract_plain_text().strip()
     names = list(SKIN_SETS)
     current = _chart_skins.get(qq, DEFAULT_SKIN)
     if not text:
-        _skin_pending[qq] = time.monotonic() + _SONG_PICK_TTL
+        _skin_pending[_dialog_key()] = time.monotonic() + _SONG_PICK_TTL
         lines = [f"🎨 音符皮肤（当前：{current}）"]
         lines.extend(
             f"{i + 1}. {name}{' ←' if name == current else ''}"
@@ -2136,7 +2118,7 @@ async def handle_skin(event: MessageEvent, arg: Message = CommandArg()) -> None:
         lines.append(f"回复序号或直接发送皮肤名切换（{_SONG_PICK_TTL:.0f} 秒内有效）")
         img_bytes = await asyncio.to_thread(render_list_image, "\n".join(lines))
         await bm_skin.finish(MessageSegment.image(img_bytes))
-    _skin_pending.pop(qq, None)
+    _skin_pending.pop(_dialog_key(), None)
     name = _resolve_skin_choice(text, names)
     if name is None:
         await bm_skin.finish(f"❌ 未找到皮肤「{text}」，可用：{'/'.join(names)}")
@@ -2161,17 +2143,17 @@ def _resolve_skin_choice(text: str, names: list[str]) -> str | None:
 async def handle_skin_pick(event: MessageEvent) -> None:
     """bmskin 列表后的序号/皮肤名选择（回复纯文本）。"""
     qq = str(event.user_id)
-    expire = _skin_pending.get(qq)
+    expire = _skin_pending.get(_dialog_key())
     if expire is None:
         return
     if time.monotonic() > expire:
-        _skin_pending.pop(qq, None)
+        _skin_pending.pop(_dialog_key(), None)
         return
     text = event.get_plaintext().strip()
     name = _resolve_skin_choice(text, list(SKIN_SETS)) if text else None
     if name is None:
         return  # 无关消息不打扰
-    _skin_pending.pop(qq, None)
+    _skin_pending.pop(_dialog_key(), None)
     _chart_skins[qq] = name
     await bm_skin_pick.send(f"✅ 已切换音符皮肤为 {name}")
 
@@ -2180,17 +2162,17 @@ async def handle_skin_pick(event: MessageEvent) -> None:
 async def handle_chart_pick(event: MessageEvent) -> None:
     """bmchart 的曲目/难度选择：接收纯数字序号。"""
     qq = str(event.user_id)
-    state = _chart_pending.get(qq)
+    state = _chart_pending.get(_dialog_key())
     if state is None:
         return
     if time.monotonic() > state["expire"]:
-        _chart_pending.pop(qq, None)
+        _chart_pending.pop(_dialog_key(), None)
         return
     text = event.get_plaintext().strip()
     if not text.isdigit():
         return
     index = int(text)
-    _chart_pending.pop(qq, None)
+    _chart_pending.pop(_dialog_key(), None)
     if state["stage"] == "song":
         names = state["names"]
         if index < 1 or index > len(names):
