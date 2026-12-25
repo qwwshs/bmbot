@@ -29,14 +29,14 @@ def _open(path: Path):
     return db
 
 
-def _stats_key(uid: str, draw: bool, hard: bool) -> str:
+def _stats_key(uid: str, draw: bool, hard: bool, song: bool = False) -> str:
     # 普通模式保留原有的 QQ 和 draw:QQ 键，兼容历史战绩。
-    key = f"draw:{uid}" if draw else uid
+    key = f"song:{uid}" if song else f"draw:{uid}" if draw else uid
     return f"hard:{key}" if hard else key
 
 
-def record(path: Path, uid: str, one: bool, won: bool, *, draw: bool = False, hard: bool = False):
-    uid = _stats_key(uid, draw, hard)
+def record(path: Path, uid: str, one: bool, won: bool, *, draw: bool = False, hard: bool = False, song: bool = False):
+    uid = _stats_key(uid, draw, hard, song)
     with closing(_open(path)) as db, db:
         db.execute("""
             INSERT INTO connect_stats (uid, games, wins, one_games, one_wins)
@@ -67,7 +67,8 @@ def summary(path: Path, uid: str) -> str:
         for hard, title in ((False, "普通模式"), (True, "困难模式（hard）")):
             charts = _pair_summary(db, _stats_key(uid, False, hard), "猜猜谱", "连单谱")
             drawings = _pair_summary(db, _stats_key(uid, True, hard), "猜猜画", "连连画")
-            sections.append(f"【{title}】\n{charts}\n{drawings}")
+            songs = _pair_summary(db, _stats_key(uid, False, hard, song=True), "猜猜歌", "连连歌")
+            sections.append(f"【{title}】\n{charts}\n{drawings}\n{songs}")
         return "\n\n".join(sections)
 
 

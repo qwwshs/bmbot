@@ -37,6 +37,7 @@ from pydantic import BaseModel
 
 from . import connect_winrate
 from .drawgame import render_draw
+from .songgame import SongUnavailable, render_song
 from .charter import (
     CreditGroups,
     add_primitive,
@@ -561,7 +562,7 @@ bm_charter_remove = on_command("bmremoverelatedcharter", aliases={"bm解除关�
 bm_charter_list = on_command("bmrelatedcharterlist", aliases={"bm谱师关联列表"}, priority=5, block=True)
 bm_charter_unset = on_command("bmremovetheprimitivecharter", aliases={"bm移除基元谱师"}, priority=5, block=True)
 bm_chart = on_command("bmchartlist", aliases={"bm定数表"}, priority=5, block=True)
-bm_connect = on_command("bmgame", aliases={"bm猜猜谱", "bm连单谱", "bm猜猜画", "bm连连画"}, priority=5, block=True)
+bm_connect = on_command("bmgame", aliases={"bm猜猜谱", "bm连单谱", "bm猜猜画", "bm连连画", "bm猜猜歌", "bm连连歌"}, priority=5, block=True)
 bm_winrate = on_command("bm猜猜胜率", priority=5, block=True)
 bm_connect_pick = on_message(priority=6, block=False)
 bm_chart_preview = on_command("bmchart", aliases={"bm谱面"}, priority=5, block=True)
@@ -631,8 +632,10 @@ _HELP_TEXT = (
     "/bm连单谱 或 /bmgame chart sort [难度] — 60 秒内按原谱顺序回复四段编号，如 3142\n"
     "/bm猜猜画 或 /bmgame draw — 30 秒内根据 1/16 局部图从九个曲名中选出对应歌曲\n"
     "/bm连连画 或 /bmgame draw sort — 60 秒内按从左到右、从上到下的顺序还原九宫格\n"
-    "四种玩法末尾可加 hard：猜猜画 1/24 局部随机模糊或染色，20 选 1、连连画染色 12 选 9、猜猜谱 30 秒 9 选 1、连单谱 8 选 4\n"
-    "/bm猜猜胜率 或 /bmgame winrate — 按普通和困难模式查看四种玩法的胜率、场次、当前连胜和最高连胜\n"
+    "/bm猜猜歌 或 /bmgame song — 30 秒内听 3 秒语音，9 选 1，hard 听 1 秒变速或倒放语音，20 选 1\n"
+    "/bm连连歌 或 /bmgame song sort — 60 秒内按播放顺序回复四个编号，普通 4 选 4，hard 6 选 4\n"
+    "六种玩法末尾可加 hard：猜猜画 1/24 局部随机模糊或染色，20 选 1、连连画染色 12 选 9、猜猜谱 30 秒 9 选 1、连单谱 8 选 4\n"
+    "/bm猜猜胜率 或 /bmgame winrate — 按普通和困难模式查看六种玩法的胜率、场次、当前连胜和最高连胜\n"
     "/bm谱面 或 /bmchart <曲名> — 谱面预览图（先选曲目再选难度）\n"
     "/bm曲池 或 /bmn10 — 查看 N10 固定曲池（22 首）\n"
     "/bm皮肤 或 /bmskin — 切换谱面预览的音符皮肤\n"
@@ -1959,6 +1962,7 @@ async def handle_connect(
     args = arg.extract_plain_text().upper().split()
     aliases = {
         "bm猜猜谱": ["CHART"], "bm连单谱": ["CHART", "SORT"],
+        "bm猜猜歌": ["SONG"], "bm连连歌": ["SONG", "SORT"],
         "bm猜猜画": ["DRAW"], "bm连连画": ["DRAW", "SORT"],
     }
     args = aliases.get(cmd[0], []) + args
@@ -1972,18 +1976,26 @@ async def handle_connect(
     if sort:
         args.pop(0)
     draw = kind == "DRAW"
-    if (kind not in ("DRAW", "CHART") or (draw and args)
+    is_song = kind == "SONG"
+    if (kind not in ("DRAW", "CHART", "SONG") or ((draw or is_song) and args)
             or len(args) > (1 if sort else 2) or any(d not in ALL_DIFFS for d in args)):
         await bm_connect.finish(
             "/bmgame chart [题面难度] [选项难度] · 猜猜谱\n"
             "/bmgame chart sort [难度] · 连单谱\n"
             "/bmgame draw · 猜猜画\n/bmgame draw sort · 连连画\n"
-            "四种玩法均可在末尾加 hard 开启困难模式\n"
+            "/bmgame song · 猜猜歌\n/bmgame song sort · 连连歌\n"
+            "六种玩法均可在末尾加 hard 开启困难模式\n"
             "/bmgame winrate · 个人战绩\n可选难度：" + "、".join(ALL_DIFFS))
     if len(args) == 2 and args[0] == args[1]:
         await bm_connect.finish("题面和选项需要不同难度，请更换其中一个。")
-    seconds = 30 if not sort and (draw or hard) else 60
-    if draw and sort:
+    seconds = 30 if not sort and (draw or is_song or hard) else 60
+    if is_song and sort:
+        choices = "123456" if hard else "1234"
+        prompt = f"连连歌 · {len(choices)} 选 4，按播放顺序回复四个编号，如 3142"
+    elif is_song:
+        choices = "20" if hard else "9"
+        prompt = f"猜猜歌 · 听语音回复曲名编号（1～{choices}）"
+    elif draw and sort:
         choices = "123456789ABC" if hard else "123456789"
         prompt = ("连连画 · 12 块中混有 3 块其他曲绘，忽略染色，按原图从左到右、从上到下回复九块编号，如 A81C497B5"
                   if hard else "连连画 · 按原图从左到右、从上到下回复九块编号，如 381649725")
@@ -2007,28 +2019,41 @@ async def handle_connect(
     _connect_games[key] = None
     try:
         try:
-            if draw:
+            if is_song:
+                board, answer, labels = await asyncio.to_thread(
+                    render_song, SONG_CONSTANTS, DATA_DIR / "audio", sort, hard=hard
+                )
+            elif draw:
                 board, answer, labels = await asyncio.to_thread(render_draw, SONG_CONSTANTS, sort, hard=hard)
             else:
                 board, answer, labels = await asyncio.to_thread(
                     render_connect_one if sort else render_connect, *args, hard=hard
                 )
-        except ConnectUnavailable as exc:
+        except (ConnectUnavailable, SongUnavailable) as exc:
             await bm_connect.finish(str(exc))
         except Exception:
             logger.exception("游戏出题失败")
-            await bm_connect.finish("题图生成失败，请稍后再试。")
-        question = MessageSegment.text(f"{prompt}，限时 {seconds} 秒。\n") + MessageSegment.image(board)
-        if draw and not sort:
+            await bm_connect.finish("题目生成失败，请稍后再试。")
+        question = MessageSegment.text(f"{prompt}，限时 {seconds} 秒。\n")
+        if not is_song:
+            question += MessageSegment.image(board)
+        if is_song or (draw and not sort):
             titles = [f"{i}. " + " ".join(_display_name(song).splitlines())
                       for i, (song, _) in enumerate(labels, 1)]
             question += MessageSegment.text("\n" + "\n".join(titles))
-            labels = [labels[int(answer) - 1]]
+            labels = [labels[int(i) - 1] for i in answer] if sort else [labels[int(answer) - 1]]
         await bm_connect.send(question, at_sender=True)
+        if is_song:
+            try:
+                await bm_connect.send(MessageSegment.record(board))
+            except Exception:
+                logger.exception("猜歌语音发送失败")
+                await bm_connect.finish("语音发送失败，本局不计战绩。")
         loop = asyncio.get_running_loop()
         reply = loop.create_future()
         _connect_games[key] = (reply, loop.time() + seconds, choices, len(str(answer)) if sort else 0)
         won = False
+        pick = ""
         try:
             pick = await asyncio.wait_for(reply, seconds)
             won = pick == str(answer)
@@ -2039,14 +2064,18 @@ async def handle_connect(
         try:
             await asyncio.to_thread(
                 connect_winrate.record, _CONNECT_DB, str(event.user_id),
-                sort, won, draw=draw, hard=hard,
+                sort, won, draw=draw, hard=hard, song=is_song,
             )
         except (OSError, sqlite3.Error):
             logger.exception("个人战绩写入失败")
             lines.append("本局战绩保存失败。")
         for index, (song, diff) in enumerate(labels):
             label = str(index) if index else "题面"
-            lines.append(f"曲名：{_display_name(song)}" if draw else f"{label}  {_display_name(song)}（{diff}）")
+            if is_song and sort:
+                mark = ("✓" if pick[index] == answer[index] else "✗") if pick else ""
+                lines.append(f"{mark} 第{index + 1}段 · {answer[index]}. {_display_name(song)}")
+                continue
+            lines.append(f"曲名：{_display_name(song)}" if draw or is_song else f"{label}  {_display_name(song)}（{diff}）")
         await bm_connect.finish("\n".join(lines), at_sender=True)
     finally:
         _connect_games.pop(key, None)
