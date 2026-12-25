@@ -10,11 +10,13 @@ from .render import _font
 from .song import find_cover
 
 
-def _tiles(image, n):
+def _tiles(image, cols, rows=None):
+    if rows is None:
+        rows = cols
     w, h = image.size
     return [
-        image.crop((x*w//n, y*h//n, (x+1)*w//n, (y+1)*h//n))
-        for y in range(n) for x in range(n)
+        image.crop((x*w//cols, y*h//rows, (x+1)*w//cols, (y+1)*h//rows))
+        for y in range(rows) for x in range(cols)
     ]
 
 
@@ -72,12 +74,12 @@ def render_draw(songs, sort, *, hard=False):
         else:
             index = random.randrange(count)
             name, cover = covers[index]
-            parts = _tiles(cover, 8 if hard else 4)
+            parts = _tiles(cover, 6 if hard else 4, 4)
             clue = random.choice([p for p in parts if max(ImageStat.Stat(p).stddev) > 8] or parts)
             if hard:
                 clue = _hard_effect(clue)
             out = BytesIO()
-            clue.resize((384, 288), Image.Resampling.LANCZOS).save(out, "JPEG", quality=93)
+            clue.resize((256 if hard else 384, 288), Image.Resampling.LANCZOS).save(out, "JPEG", quality=93)
             return out.getvalue(), str(index + 1), [(song, "") for song, _ in covers]
     else:
         raise ConnectUnavailable("可用曲绘不足，暂时无法出题。")

@@ -631,7 +631,7 @@ _HELP_TEXT = (
     "/bm连单谱 或 /bmgame chart sort [难度] — 60 秒内按原谱顺序回复四段编号，如 3142\n"
     "/bm猜猜画 或 /bmgame draw — 30 秒内根据 1/16 局部图从九个曲名中选出对应歌曲\n"
     "/bm连连画 或 /bmgame draw sort — 60 秒内按从左到右、从上到下的顺序还原九宫格\n"
-    "四种玩法末尾可加 hard：猜猜画 1/64 局部随机模糊或染色，20 选 1、连连画染色 12 选 9、猜猜谱 30 秒 9 选 1、连单谱 8 选 4\n"
+    "四种玩法末尾可加 hard：猜猜画 1/24 局部随机模糊或染色，20 选 1、连连画染色 12 选 9、猜猜谱 30 秒 9 选 1、连单谱 8 选 4\n"
     "/bm猜猜胜率 或 /bmgame winrate — 按普通和困难模式查看四种玩法的胜率、场次、当前连胜和最高连胜\n"
     "/bm谱面 或 /bmchart <曲名> — 谱面预览图（先选曲目再选难度）\n"
     "/bm曲池 或 /bmn10 — 查看 N10 固定曲池（22 首）\n"
@@ -1993,7 +1993,7 @@ async def handle_connect(
                   if hard else "连单谱 · 按原谱从早到晚回复四段编号，如 3142")
     elif draw:
         choices = "20" if hard else "9"
-        fraction = "1/64" if hard else "1/16"
+        fraction = "1/24" if hard else "1/16"
         prompt = f"猜猜画 · 根据 {fraction} 曲绘局部，回复对应的曲名编号（1～{choices}）"
     else:
         choices = "9" if hard else "3"
