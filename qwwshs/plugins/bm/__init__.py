@@ -631,6 +631,7 @@ _HELP_TEXT = (
     "/bm连单谱 或 /bmgame chart sort [难度] — 60 秒内按原谱顺序回复四段编号，如 3142\n"
     "/bm猜猜画 或 /bmgame draw — 30 秒内根据 1/16 局部图从九张曲绘中选一张\n"
     "/bm连连画 或 /bmgame draw sort — 60 秒内按从左到右、从上到下的顺序还原九宫格\n"
+    "四种玩法末尾可加 hard：猜猜画 20 选 1、连连画染色 12 选 9、猜猜谱 30 秒 9 选 1、连单谱 8 选 4\n"
     "/bm猜猜胜率 或 /bmgame winrate — 查看四种玩法的胜率、场次、当前连胜和最高连胜\n"
     "/bm谱面 或 /bmchart <曲名> — 谱面预览图（先选曲目再选难度）\n"
     "/bm曲池 或 /bmn10 — 查看 N10 固定曲池（22 首）\n"
@@ -1927,7 +1928,7 @@ async def _handle_chart_impl(event: MessageEvent, arg: Message) -> None:
 
 
 # OneBot 的群聊 session_id 同时包含群号和用户号。
-_connect_games: dict[_DialogKey, tuple[asyncio.Future, float, str, bool] | None] = {}
+_connect_games: dict[_DialogKey, tuple[asyncio.Future, float, str, int] | None] = {}
 
 
 _CONNECT_DB = DATA_DIR / "connect.sqlite3"
@@ -1963,6 +1964,9 @@ async def handle_connect(
     args = aliases.get(cmd[0], []) + args
     if args == ["WINRATE"]:
         return await _show_winrate(event, bm_connect)
+    hard = args[-1:] == ["HARD"]
+    if hard:
+        args.pop()
     kind = args.pop(0) if args else ""
     sort = args[:1] == ["SORT"]
     if sort:
@@ -1974,18 +1978,27 @@ async def handle_connect(
             "/bmgame chart [题面难度] [选项难度] · 猜猜谱\n"
             "/bmgame chart sort [难度] · 连单谱\n"
             "/bmgame draw · 猜猜画\n/bmgame draw sort · 连连画\n"
+            "四种玩法均可在末尾加 hard 开启困难模式\n"
             "/bmgame winrate · 个人战绩\n可选难度：" + "、".join(ALL_DIFFS))
     if len(args) == 2 and args[0] == args[1]:
         await bm_connect.finish("题面和选项需要不同难度，请更换其中一个。")
-    seconds = 30 if draw and not sort else 60
-    if draw:
-        choices = "123456789"
-        prompt = ("连连画 · 按原图从左到右、从上到下回复九块编号，如 381649725"
-                  if sort else "猜猜画 · 顶部是曲绘的 1/16，请回复对应的曲绘编号（1～9）")
+    seconds = 30 if not sort and (draw or hard) else 60
+    if draw and sort:
+        choices = "123456789ABC" if hard else "123456789"
+        prompt = ("连连画 · 12 块中混有 3 块其他曲绘，忽略染色，按原图从左到右、从上到下回复九块编号，如 A81C497B5"
+                  if hard else "连连画 · 按原图从左到右、从上到下回复九块编号，如 381649725")
+    elif sort:
+        choices = "12345678" if hard else "1234"
+        prompt = ("连单谱 · 从八段中找出同曲的连续四段，按从早到晚的顺序回复编号，如 7184"
+                  if hard else "连单谱 · 按原谱从早到晚回复四段编号，如 3142")
+    elif draw:
+        choices = "20" if hard else "9"
+        prompt = f"猜猜画 · 顶部是曲绘的 1/16，请回复对应的曲绘编号（1～{choices}）"
     else:
-        choices = "1234" if sort else "123"
-        prompt = ("连单谱 · 按原谱从早到晚回复四段编号，如 3142"
-                  if sort else "哪一列与最左边的题目是同一首歌的不同难度？请回复 1、2 或 3")
+        choices = "9" if hard else "3"
+        prompt = f"哪一列与最左边的题目是同一首歌的不同难度？请回复编号（1～{choices}）"
+    if hard:
+        prompt = "困难 · " + prompt
     key = _dialog_key()
     if key in _connect_games:
         await bm_connect.finish("你已有一局游戏正在进行。")
@@ -1994,10 +2007,10 @@ async def handle_connect(
     try:
         try:
             if draw:
-                board, answer, labels = await asyncio.to_thread(render_draw, SONG_CONSTANTS, sort)
+                board, answer, labels = await asyncio.to_thread(render_draw, SONG_CONSTANTS, sort, hard=hard)
             else:
                 board, answer, labels = await asyncio.to_thread(
-                    render_connect_one if sort else render_connect, *args
+                    render_connect_one if sort else render_connect, *args, hard=hard
                 )
         except ConnectUnavailable as exc:
             await bm_connect.finish(str(exc))
@@ -2011,7 +2024,7 @@ async def handle_connect(
         )
         loop = asyncio.get_running_loop()
         reply = loop.create_future()
-        _connect_games[key] = (reply, loop.time() + seconds, choices, sort)
+        _connect_games[key] = (reply, loop.time() + seconds, choices, len(str(answer)) if sort else 0)
         won = False
         try:
             pick = await asyncio.wait_for(reply, seconds)
@@ -2028,7 +2041,8 @@ async def handle_connect(
         except (OSError, sqlite3.Error):
             logger.exception("个人战绩写入失败")
             lines.append("本局战绩保存失败。")
-        for label, (song, diff) in zip(("题面", "1", "2", "3"), labels):
+        for index, (song, diff) in enumerate(labels):
+            label = str(index) if index else "题面"
             lines.append(f"曲名：{_display_name(song)}" if draw else f"{label}  {_display_name(song)}（{diff}）")
         await bm_connect.finish("\n".join(lines), at_sender=True)
     finally:
@@ -2040,14 +2054,14 @@ async def handle_connect_pick(bot: Bot, event: MessageEvent, matcher: Matcher) -
     game = _connect_games.get(_dialog_key())
     if not game:
         return
-    reply, deadline, choices, sort = game
+    reply, deadline, choices, length = game
     value = str(event.get_message()).strip()
-    if not sort:
-        if len(value) != 1 or value not in choices:
+    if not length:
+        if value not in {str(i) for i in range(1, int(choices) + 1)}:
             return
     else:
-        value = "".join(value.split())
-        if "".join(sorted(value)) != choices:
+        value = "".join(value.split()).upper()
+        if len(value) != length or len(set(value)) != length or not set(value) <= set(choices):
             return
     if not reply.done() and asyncio.get_running_loop().time() < deadline:
         matcher.stop_propagation()

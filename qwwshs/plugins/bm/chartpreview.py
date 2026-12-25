@@ -1282,7 +1282,7 @@ def _snippet(chart: ChartData, index: int) -> Image.Image:
 def _connect_board(columns: list[tuple[str, Image.Image]]) -> bytes:
     gap = 8
     label_top = columns[0][1].height + 48
-    board = Image.new("RGB", (4 * _COLUMN_WIDTH + 3 * gap, label_top + 88), "white")
+    board = Image.new("RGB", (len(columns) * (_COLUMN_WIDTH + gap) - gap, label_top + 88), "white")
     draw = ImageDraw.Draw(board)
     for i, (label, snippet) in enumerate(columns):
         x = i * (_COLUMN_WIDTH + gap)
@@ -1314,7 +1314,27 @@ def _connect_charts(song: str, diffs: list[str]):
             yield diff, chart
 
 
-def render_connect_one(difficulty: str | None = None) -> tuple[bytes, str, list[tuple[str, str]]]:
+def _distractors(pool, target, difficulty, count, excluded):
+    choices = []
+    songs = [s for s in pool if s != target]
+    for song in random.sample(songs, len(songs)):
+        diffs = [d for d in pool[song] if not difficulty or d == difficulty]
+        for diff, chart in _connect_charts(song, diffs):
+            active = _active_columns(chart)
+            if not active:
+                continue
+            piece = _snippet(chart, random.choice(sorted(active)))
+            if piece in excluded:
+                continue
+            excluded.append(piece)
+            choices.append((song, diff, piece))
+            break
+        if len(choices) == count:
+            return choices
+    raise ConnectUnavailable("符合条件的干扰谱面不足，请更换难度。")
+
+
+def render_connect_one(difficulty: str | None = None, *, hard=False) -> tuple[bytes, str, list[tuple[str, str]]]:
     """同一张谱面连续四栏，答案为按时间先后读取的显示编号。"""
     pool = _connect_pool()
     for song in random.sample(list(pool), len(pool)):
@@ -1329,8 +1349,11 @@ def render_connect_one(difficulty: str | None = None) -> tuple[bytes, str, list[
                 pieces = [_crop_column(image, start + i) for i in range(4)]
             if any(piece == prior for i, piece in enumerate(pieces) for prior in pieces[:i]):
                 continue
-            order = list(range(4))
-            while order == list(range(4)):
+            if hard:
+                extras = _distractors(pool, song, difficulty, 4, pieces.copy())
+                pieces.extend(piece for _, _, piece in extras)
+            order = list(range(len(pieces)))
+            while order[:4] == list(range(4)):
                 random.shuffle(order)
             board = _connect_board([(str(i), pieces[idx]) for i, idx in enumerate(order, 1)])
             answer = "".join(str(order.index(idx) + 1) for idx in range(4))
@@ -1356,27 +1379,15 @@ def _connect_pair(pool, question_diff, option_diff):
 
 
 def render_connect(
-    question_diff: str | None = None, option_diff: str | None = None
+    question_diff: str | None = None, option_diff: str | None = None, *, hard=False
 ) -> tuple[bytes, int, list[tuple[str, str]]]:
-    """题面和正确选项同曲不同难度，三个选项均遵守选项难度限制。"""
+    """题面和正确选项同曲不同难度，所有选项均遵守选项难度限制。"""
     pool = _connect_pool()
-    if option_diff and sum(option_diff in diffs for diffs in pool.values()) < 3:
-        raise ConnectUnavailable(f"{option_diff} 难度不足三首，无法生成三个选项，请更换难度。")
+    count = 9 if hard else 3
+    if option_diff and sum(option_diff in diffs for diffs in pool.values()) < count:
+        raise ConnectUnavailable(f"{option_diff} 难度不足 {count} 首，请更换难度。")
     question, clue, correct = _connect_pair(pool, question_diff, option_diff)
-    choices = [correct]
-    # 重新遍历整个曲池，缺少题面难度的歌仍可作干扰项。
-    del pool[question[0]]
-    for song in random.sample(list(pool), len(pool)):
-        diffs = [d for d in pool[song] if not option_diff or d == option_diff]
-        for diff, chart in _connect_charts(song, diffs):
-            active = _active_columns(chart)
-            if active:
-                choices.append((song, diff, _snippet(chart, random.choice(sorted(active)))))
-                break
-        if len(choices) == 3:
-            break
-    if len(choices) < 3:
-        raise ConnectUnavailable("符合条件的可用谱面不足三首，请更换难度。")
+    choices = [correct] + _distractors(pool, question[0], option_diff, count - 1, [correct[2]])
 
     random.shuffle(choices)
     columns = [("题目", clue)]

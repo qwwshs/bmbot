@@ -18,7 +18,9 @@ def _tiles(image, n):
     ]
 
 
-def render_draw(songs, sort):
+def render_draw(songs, sort, *, hard=False):
+    count = (4 if hard else 1) if sort else (20 if hard else 9)
+    symbols = "123456789ABC"
     names = list(songs)
     random.shuffle(names)
     seen = set()
@@ -36,19 +38,29 @@ def render_draw(songs, sort):
         if fingerprint in seen:
             continue
         seen.add(fingerprint)
-        if sort:
+        if sort and not covers:
             tiles = _tiles(cover, 3)
             if len({tile.tobytes() for tile in tiles}) < 9:
                 continue
-            order = list(range(9))
-            while order == list(range(9)):
+        covers.append((name, cover))
+        if len(covers) < count:
+            continue
+        if sort:
+            name = covers[0][0]
+            if hard:
+                tiles.extend(random.choice(_tiles(img, 3)) for _, img in covers[1:])
+                colors = [(255, 0, 0), (0, 255, 0), (0, 0, 255)]
+                masks = random.sample(colors * 3, 9) + random.sample(colors, 3)
+                tiles = [Image.blend(tile, Image.new("RGB", tile.size, color), 0.5)
+                         for tile, color in zip(tiles, masks)]
+            order = list(range(len(tiles)))
+            while order[:9] == list(range(9)):
                 random.shuffle(order)
             options = [tiles[i] for i in order]
-            answer = "".join(str(order.index(i) + 1) for i in range(9))
+            answer = "".join(symbols[order.index(i)] for i in range(9))
             break
-        covers.append((name, cover))
-        if len(covers) == 9:
-            index = random.randrange(9)
+        else:
+            index = random.randrange(count)
             name, cover = covers[index]
             parts = _tiles(cover, 4)
             clue = random.choice([p for p in parts if max(ImageStat.Stat(p).stddev) > 8] or parts)
@@ -59,15 +71,17 @@ def render_draw(songs, sort):
         raise ConnectUnavailable("可用曲绘不足，暂时无法出题。")
 
     offset = 0 if sort else 320
-    board = Image.new("RGB", (1024, 904 + offset), "#101928")
+    cols = (4 if sort else 5) if hard else 3
+    width = 16 + cols * 336
+    board = Image.new("RGB", (width, 16 + len(options) // cols * 296 + offset), "#101928")
     draw = ImageDraw.Draw(board)
     font = _font(30, bold=True)
     if not sort:
-        board.paste(clue.resize((384, 288), Image.Resampling.LANCZOS), (320, 16))
+        board.paste(clue.resize((384, 288), Image.Resampling.LANCZOS), (width // 2 - 192, 16))
     for i, image in enumerate(options):
-        x, y = 16 + i % 3 * 336, offset + 16 + i // 3 * 296
+        x, y = 16 + i % cols * 336, offset + 16 + i // cols * 296
         board.paste(image, (x, y))
-        draw.text((x + 160, y + 260), str(i + 1), font=font, fill="white", anchor="mm")
+        draw.text((x + 160, y + 260), symbols[i] if sort else str(i + 1), font=font, fill="white", anchor="mm")
     out = BytesIO()
     board.save(out, "JPEG", quality=93)
     return out.getvalue(), answer, [(name, "")]
